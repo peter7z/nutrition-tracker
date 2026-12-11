@@ -36,15 +36,21 @@ struct KeychainSessionPersistence: SessionPersistence {
         let status = SecItemCopyMatching(values as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else { throw AccountError.storage }
-        return try JSONDecoder().decode(ServerSession.self, from: data)
+        let session = try JSONDecoder().decode(ServerSession.self, from: data)
+        // Migrate existing sessions so scheduled diary fetches can authenticate
+        // while locked, after the first unlock following a device restart.
+        let migration = SecItemUpdate(query as CFDictionary,
+            [kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
+        guard migration == errSecSuccess else { throw AccountError.storage }
+        return session
     }
     func save(_ session: ServerSession) throws {
         let data = try JSONEncoder().encode(session)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary)
         if status == errSecItemNotFound {
             var values = query
             values[kSecValueData as String] = data
-            values[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            values[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             guard SecItemAdd(values as CFDictionary, nil) == errSecSuccess else { throw AccountError.storage }
         } else if status != errSecSuccess { throw AccountError.storage }
     }
@@ -158,6 +164,26 @@ struct AccountProfile: Decodable { let user_id: String; let email: String }
         guard (200..<300).contains(response.statusCode) else { throw AccountError.request }
         return data
     }
+    func makeWidgetSession() async throws -> ServerSession {
+        guard enabled, let captured = session else { throw AccountError.expired }
+        let received: ServerSession = try await request("v1/widget/session", method: "POST", authenticated: true)
+        guard session == captured else { throw CancellationError() }
+        return received
+    }
+
+    func registerPushDevice(token: String, environment: String) async throws -> PushDeviceReceipt {
+        guard enabled, let captured = session else { throw AccountError.expired }
+        do {
+            let body = try JSONEncoder().encode(["token": token, "environment": environment])
+            let receipt: PushDeviceReceipt = try await request("v1/push/device", method: "PUT", body: body, authenticated: true)
+            guard session == captured else { throw CancellationError() }
+            return receipt
+        } catch AccountError.expired {
+            invalidateSession(captured)
+            throw AccountError.expired
+        }
+    }
+
     func weightRequest<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
         guard let captured = session else { throw AccountError.expired }
         do {

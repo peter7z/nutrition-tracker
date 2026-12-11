@@ -10,9 +10,9 @@ import Observation
     private var refreshID: UUID?
     @ObservationIgnored private let persistence: any NutritionPersistence
 
-    init(persistence: (any NutritionPersistence)? = nil) {
+    init(persistence: (any NutritionPersistence)? = nil, ownerID: String? = nil) {
         self.persistence = persistence ?? NutritionFileRepository()
-        reload()
+        if let ownerID { selectAccount(ownerID) } else { reload() }
     }
     func reload() {
         do { snapshot = try persistence.load(); try NutritionBackup.validate(snapshot); storageNeedsRecovery = false; errorKey = nil }
@@ -43,7 +43,7 @@ import Observation
             var folder = url.deletingLastPathComponent()
             var attributes = URLResourceValues(); attributes.isExcludedFromBackup = true
             try folder.setResourceValues(attributes)
-            try JSONEncoder().encode(incoming).write(to: url, options: [.atomic, .completeFileProtection])
+            try JSONEncoder().encode(incoming).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             snapshot = incoming; errorKey = nil; storageNeedsRecovery = false
         } catch is CancellationError { }
         catch {
@@ -60,7 +60,10 @@ import Observation
     func day(on date: Date) -> NutritionDayLog? { snapshot.days.first { $0.id == dayID(for: date) } }
     func goals(on date: Date) -> NutritionGoals? { goalVersion(on: date)?.goals }
     func goalVersion(on date: Date) -> NutritionGoalVersion? {
-        let day = dayID(for: date)
+        Self.goalVersion(in: snapshot, on: date)
+    }
+    static func goalVersion(in snapshot: NutritionSnapshot, on date: Date) -> NutritionGoalVersion? {
+        let day = snapshot.profile.dayID(for: date)
         if let summary = snapshot.days.first(where: { $0.id == day })?.summaries.last {
             guard let id = summary.goalVersionID else { return nil }
             return snapshot.goals.first { $0.id == id }

@@ -6,7 +6,11 @@ enum CompanionTestFixture {
         var snapshot = history(on: date)
         let calendar = snapshot.profile.calendar
         let today = calendar.startOfDay(for: date)
-        snapshot.weights = (0..<45).compactMap { offset in
+        let historyDays = ProcessInfo.processInfo.arguments.contains("--long-progress-ui-testing") ? 3_650 : 45
+        snapshot.weights = (0..<historyDays).compactMap { offset in
+            // Keep older readings weekly so the long-history test isolates
+            // chart layout rather than bulk analytics initialization.
+            guard offset < 45 || offset.isMultiple(of: 7) else { return nil }
             // Include a gap to exercise segmented means without invented days.
             guard !(10...12).contains(offset),
                   let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }

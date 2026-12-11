@@ -101,7 +101,11 @@ enum BackgroundHealthType: Hashable {
 @MainActor final class HealthBackgroundRuntime {
     static let shared = HealthBackgroundRuntime()
     static let waistRefreshIdentifier = "com.pedrozunino.bocado.waist-refresh"
+    static let diaryRefreshIdentifier = "com.pedrozunino.bocado.diary-refresh"
     let account = AccountSession()
+    let pushRegistration = DiaryPushRegistration()
+    let widgetAccess = WidgetRemoteAccess()
+    lazy var nutrition = NutritionStore(ownerID: account.session?.user_id)
     let health = HealthSyncModel()
     let weights = HealthWeightUpload()
     let measurements = HealthBodyMeasurementUpload()
@@ -110,6 +114,8 @@ enum BackgroundHealthType: Hashable {
     }
 
     func configure() {
+        pushRegistration.synchronize(account: account)
+        widgetAccess.synchronize(account: account)
         guard UIApplication.shared.isProtectedDataAvailable else { return }
         let owner = account.session?.user_id
         weights.selectAccount(owner)
@@ -140,6 +146,56 @@ enum BackgroundHealthType: Hashable {
             // Bocado waist measurements, without observing our own Health writes.
             await measurements.sync(account: account)
             return !Task.isCancelled && weights.errorKey == nil && measurements.errorKey == nil
+        } catch { return false }
+    }
+
+    func registerDiaryRefresh() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.diaryRefreshIdentifier, using: .main) { task in
+            Task { @MainActor in
+                guard let refresh = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
+                let work = Task { @MainActor in
+                    self.scheduleDiaryRefresh()
+                    let success = await self.refreshDiaryForWidget()
+                    refresh.setTaskCompleted(success: success)
+                }
+                refresh.expirationHandler = { work.cancel() }
+            }
+        }
+    }
+
+    func scheduleDiaryRefresh() {
+        guard account.session != nil else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.diaryRefreshIdentifier)
+            return
+        }
+        let request = BGAppRefreshTaskRequest(identifier: Self.diaryRefreshIdentifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch {
+            Logger(subsystem: "com.pedrozunino.bocado", category: "Widget")
+                .error("Diary refresh scheduling failed (code: \((error as NSError).code))")
+        }
+    }
+
+    func refreshDiaryForWidget() async -> Bool {
+        account.restoreSessionIfNeeded()
+        guard account.session != nil else { return false }
+        do {
+            while nutrition.isRefreshing { try await Task.sleep(for: .milliseconds(100)) }
+            try Task.checkCancellation()
+            await nutrition.refresh(account: account)
+            try Task.checkCancellation()
+            // HealthKit remains protected while locked. Preserve the cached
+            // Health totals, and refresh them when the device permits access.
+            if UIApplication.shared.isProtectedDataAvailable {
+                if health.storageNeedsRecovery { health.reload() }
+                await health.refreshIfConnected()
+            }
+            try Task.checkCancellation()
+            guard DailyWidgetPublisher.canPublish(nutrition: nutrition.snapshot, healthCacheAvailable: !health.storageNeedsRecovery) else { return false }
+            DailyWidgetPublisher.publish(nutrition: nutrition.snapshot, health: health.snapshot, owner: account.session?.user_id,
+                healthCacheAvailable: !health.storageNeedsRecovery)
+            return nutrition.errorKey == nil
         } catch { return false }
     }
 
@@ -190,12 +246,47 @@ enum BackgroundHealthType: Hashable {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         if !isTesting {
             let runtime = HealthBackgroundRuntime.shared
+            application.registerForRemoteNotifications()
             runtime.registerWaistRefresh()
+            runtime.registerDiaryRefresh()
+            runtime.scheduleDiaryRefresh()
             if application.isProtectedDataAvailable { runtime.configure() }
             else { runtime.observer.configure([.weight]) }
         }
         return true
     }
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        guard !isTesting else { return }
+        let runtime = HealthBackgroundRuntime.shared
+        runtime.pushRegistration.receivedToken(deviceToken, account: runtime.account)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Logger(subsystem: "com.pedrozunino.bocado", category: "Push")
+            .warning("APNs registration unavailable; scheduled refresh remains available")
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard !isTesting, DiaryPushEvent.isDiaryChange(userInfo) else { completionHandler(.noData); return }
+        Task { @MainActor in
+            let runtime = HealthBackgroundRuntime.shared
+            runtime.account.restoreSessionIfNeeded()
+            guard runtime.account.session != nil else { completionHandler(.noData); return }
+            let before = runtime.nutrition.snapshot
+            let work = Task { await runtime.refreshDiaryForWidget() }
+            // Finish within the background notification's time allowance.
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(25))
+                if !Task.isCancelled { work.cancel() }
+            }
+            let success = await work.value
+            timeout.cancel()
+            runtime.scheduleDiaryRefresh()
+            completionHandler(success ? (before == runtime.nutrition.snapshot ? .noData : .newData) : .failed)
+        }
+    }
+
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
         if !isTesting { HealthBackgroundRuntime.shared.retryAfterUnlock() }
     }

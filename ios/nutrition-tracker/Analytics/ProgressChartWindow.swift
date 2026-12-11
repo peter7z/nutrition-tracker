@@ -27,31 +27,54 @@ struct ProgressChartWindow: Equatable {
     var isLatest: Bool { start == latestStart }
     var duration: TimeInterval { end.timeIntervalSince(start) }
     func contains(_ date: Date) -> Bool { date >= start && date < end }
+
+    /// Daily ticks for the visible week and one week on either side. Asking
+    /// Charts for a daily stride over the entire history scales with its age.
+    var nearbyWeekAxisDates: [Date] {
+        (-7...14).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
 }
 
-struct SegmentedWeightAverage: Identifiable {
-    let point: MovingWeightAverage
+struct ProgressWeightPlotPoint {
+    let day: Date
+    let date: Date
+    let kilograms: Double
     let segment: Int
-    var id: Date { point.date }
+
+    init(day: Date, kilograms: Double, calendar: Calendar, segment: Int = 0) {
+        self.day = day
+        self.date = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day) ?? day
+        self.kilograms = kilograms
+        self.segment = segment
+    }
 }
 
 /// Rebuilt only when source data changes, rather than on every scroll frame.
 struct ProgressWeightTimeline {
     let resolution: WeightResolution
     let averages: [MovingWeightAverage]
-    let segmentedAverages: [SegmentedWeightAverage]
+    let weightPoints: [ProgressWeightPlotPoint]
+    let averagePoints: [ProgressWeightPlotPoint]
 
     init(analytics: ProgressAnalytics, observations: [WeightObservation], choices: [String: WeightConflictChoice]) {
         resolution = analytics.resolveWeights(observations, choices: choices)
         averages = analytics.movingAverages(for: resolution)
+        weightPoints = resolution.dailyWeights.map {
+            ProgressWeightPlotPoint(day: $0.date, kilograms: $0.observation.kg, calendar: analytics.calendar)
+        }
         var previous: Date?
         var segment = 0
-        segmentedAverages = averages.map { point in
-            if let previous, analytics.calendar.dateComponents([.day], from: previous, to: point.date).day != 1 {
+        averagePoints = averages.map { point in
+            // Connect sparse weigh-ins, but leave a gap after roughly two months
+            // without observations. This only affects drawing, not the mean.
+            if let previous,
+               let days = analytics.calendar.dateComponents([.day], from: previous, to: point.date).day,
+               days >= 60 {
                 segment += 1
             }
             previous = point.date
-            return SegmentedWeightAverage(point: point, segment: segment)
+            return ProgressWeightPlotPoint(day: point.date, kilograms: point.averageKg,
+                                           calendar: analytics.calendar, segment: segment)
         }
     }
 
@@ -59,6 +82,7 @@ struct ProgressWeightTimeline {
         resolution = WeightResolution(rawObservations: [], dailyWeights: [], conflictGroups: [],
                                       unresolvedConflictGroupIDs: [], unresolvedConflictCount: 0, excludedObservationCount: 0)
         averages = []
-        segmentedAverages = []
+        weightPoints = []
+        averagePoints = []
     }
 }

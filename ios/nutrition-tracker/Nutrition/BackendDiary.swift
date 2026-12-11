@@ -20,6 +20,7 @@ enum BackendDiary {
             try decoder.decode(type, from: JSONSerialization.data(withJSONObject: value))
         }
         var snapshot = NutritionSnapshot()
+        snapshot.serverRevision = state["revision"] as? Int
         for record in records where record["kind"] as? String == "profile" {
             guard let payload = record["payload"] as? [String: Any] else { throw NutritionError.invalidData }
             var profile: [String: Any] = ["timeZoneIdentifier": "America/Montevideo", "preferences": ""]

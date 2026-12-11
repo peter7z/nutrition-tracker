@@ -6,6 +6,10 @@
 	objectVersion = 90;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		C1000000000000000000000C /* BocadoWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C10000000000000000000001 /* BocadoWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		A10000000000000000000006 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -21,12 +25,32 @@
 			remoteGlobalIDString = 000000000000000100000000;
 			remoteInfo = NutritionTracker;
 		};
+		C1000000000000000000000E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C10000000000000000000004;
+			remoteInfo = BocadoWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C1000000000000000000000B /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			dstPath = "";
+			dstSubfolder = PlugIns;
+			files = (
+				C1000000000000000000000C /* BocadoWidget.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		000000000000000000000120 /* Bocado.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Bocado.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000001 /* BocadoTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BocadoTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000001 /* BocadoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = BocadoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10000000000000000000001 /* BocadoWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = BocadoWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -43,6 +67,16 @@
 		B10000000000000000000002 /* NutritionTrackerUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = NutritionTrackerUITests;
+			sourceTree = "<group>";
+		};
+		C10000000000000000000002 /* BocadoWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = BocadoWidget;
+			sourceTree = "<group>";
+		};
+		C10000000000000000000003 /* WidgetShared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WidgetShared;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -63,6 +97,11 @@
 			files = (
 			);
 		};
+		C10000000000000000000006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -72,6 +111,8 @@
 				000000000000000000000010 /* nutrition-tracker */,
 				A10000000000000000000002 /* NutritionTrackerTests */,
 				B10000000000000000000002 /* NutritionTrackerUITests */,
+				C10000000000000000000002 /* BocadoWidget */,
+				C10000000000000000000003 /* WidgetShared */,
 				000000000000000000000020 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -80,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				000000000000000000000120 /* Bocado.app */,
+				C10000000000000000000001 /* BocadoWidget.appex */,
 				A10000000000000000000001 /* BocadoTests.xctest */,
 				B10000000000000000000001 /* BocadoUITests.xctest */,
 			);
@@ -96,11 +138,16 @@
 				000000000000000120000000 /* Sources */,
 				000000000000000130000000 /* Frameworks */,
 				000000000000000140000000 /* Resources */,
+				C1000000000000000000000B /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
+			dependencies = (
+				C1000000000000000000000D /* PBXTargetDependency */,
+			);
 			fileSystemSynchronizedGroups = (
 				000000000000000000000010 /* nutrition-tracker */,
+				C10000000000000000000003 /* WidgetShared */,
 			);
 			name = Bocado;
 			productName = Bocado;
@@ -149,6 +196,25 @@
 			productReference = B10000000000000000000001 /* BocadoUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		C10000000000000000000004 /* BocadoWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000000000000000000008 /* Build configuration list for PBXNativeTarget "BocadoWidget" */;
+			buildPhases = (
+				C10000000000000000000005 /* Sources */,
+				C10000000000000000000006 /* Frameworks */,
+				C10000000000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				C10000000000000000000002 /* BocadoWidget */,
+				C10000000000000000000003 /* WidgetShared */,
+			);
+			name = BocadoWidget;
+			productName = BocadoWidget;
+			productReference = C10000000000000000000001 /* BocadoWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -162,10 +228,26 @@
 					000000000000000100000000 = {
 						CreatedOnToolsVersion = 26.3;
 						SystemCapabilities = {
+							com.apple.ApplicationGroups.iOS = {
+								enabled = 1;
+							};
 							com.apple.HealthKit = {
 								enabled = 1;
 							};
+							com.apple.Push = {
+								enabled = 1;
+							};
 							com.apple.SignInWithApple = {
+								enabled = 1;
+							};
+						};
+					};
+					C10000000000000000000004 = {
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.iOS = {
+								enabled = 1;
+							};
+							com.apple.Push = {
 								enabled = 1;
 							};
 						};
@@ -187,6 +269,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				C10000000000000000000004 /* BocadoWidget */,
 				000000000000000100000000 /* Bocado */,
 				A10000000000000000000008 /* BocadoTests */,
 				B10000000000000000000008 /* BocadoUITests */,
@@ -210,6 +293,11 @@
 			files = (
 			);
 		};
+		C10000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -228,6 +316,11 @@
 			files = (
 			);
 		};
+		C10000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -240,6 +333,11 @@
 			isa = PBXTargetDependency;
 			target = 000000000000000100000000 /* Bocado */;
 			targetProxy = B10000000000000000000006 /* PBXContainerItemProxy */;
+		};
+		C1000000000000000000000D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C10000000000000000000004 /* BocadoWidget */;
+			targetProxy = C1000000000000000000000E /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -534,6 +632,66 @@
 			};
 			name = Release;
 		};
+		C10000000000000000000009 /* Debug configuration for PBXNativeTarget "BocadoWidget" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = BocadoWidget/BocadoWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 2KHYMP6SN7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "BocadoWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Bocado;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pedrozunino.bocado.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C1000000000000000000000A /* Release configuration for PBXNativeTarget "BocadoWidget" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = BocadoWidget/BocadoWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 2KHYMP6SN7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "BocadoWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Bocado;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pedrozunino.bocado.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -566,6 +724,14 @@
 			buildConfigurations = (
 				B1000000000000000000000A /* Debug configuration for PBXNativeTarget "BocadoUITests" */,
 				B1000000000000000000000B /* Release configuration for PBXNativeTarget "BocadoUITests" */,
+			);
+			defaultConfigurationName = Release;
+		};
+		C10000000000000000000008 /* Build configuration list for PBXNativeTarget "BocadoWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C10000000000000000000009 /* Debug configuration for PBXNativeTarget "BocadoWidget" */,
+				C1000000000000000000000A /* Release configuration for PBXNativeTarget "BocadoWidget" */,
 			);
 			defaultConfigurationName = Release;
 		};

@@ -320,4 +320,58 @@ private final class AccountURLProtocol: URLProtocol, @unchecked Sendable {
         await restored.sync(account: account, health: health)
         XCTAssertFalse(restored.isEnabled); XCTAssertNil(restored.errorKey)
     }
+    func testDownloadedDiaryIsImmediatelyVisibleOnRelaunchAndSurvivesOfflineRefresh() async throws {
+        let owner = UUID()
+        let url = BackendDiary.cacheURL(owner: owner)
+        defer { try? FileManager.default.removeItem(at: url); AccountURLProtocol.handler = nil }
+        let (account, _) = setup(owner: owner.uuidString)
+        let fixture = CompanionTestFixture.history(on: .now)
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        let draft = try JSONSerialization.jsonObject(with: encoder.encode(fixture.entries[0].draft))
+        let wire = try JSONSerialization.data(withJSONObject: ["revision": 1, "records": [
+            ["kind": "entry", "id": fixture.entries[0].id.uuidString, "version": 1, "payload": ["draft": draft]]
+        ]])
+        AccountURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/state")
+            return (200, String(decoding: wire, as: UTF8.self))
+        }
+        let store = NutritionStore(ownerID: owner.uuidString)
+        await store.refresh(account: account)
+        XCTAssertNil(store.errorKey)
+        XCTAssertEqual(store.snapshot.entries.count, 1)
+        let reopened = NutritionStore(ownerID: owner.uuidString)
+        XCTAssertEqual(reopened.ownerID, owner.uuidString)
+        XCTAssertEqual(reopened.snapshot, store.snapshot)
+        AccountURLProtocol.handler = { _ in throw URLError(.notConnectedToInternet) }
+        await reopened.refresh(account: account)
+        XCTAssertNotNil(reopened.errorKey)
+        XCTAssertEqual(reopened.snapshot, store.snapshot)
+    }
+
+    func testPushRegistrationUsesCurrentSessionAndProvisioningEnvironment() async throws {
+        let (account, _) = setup()
+        AccountURLProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/v1/push/device")
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-token")
+            // URLSession may stream the encoded body; network metadata stays authenticated.
+            return (200, #"{"registered":true,"push_enabled":true}"#)
+        }
+        let receipt = try await account.registerPushDevice(token: String(repeating: "ab", count: 32), environment: "sandbox")
+        XCTAssertTrue(receipt.registered)
+        XCTAssertTrue(receipt.push_enabled)
+        XCTAssertNotNil(account.session)
+    }
+
+    func testExpiredPushRegistrationInvalidatesSession() async {
+        let (account, persistence) = setup()
+        AccountURLProtocol.handler = { _ in (401, "{}") }
+        do {
+            _ = try await account.registerPushDevice(token: String(repeating: "ab", count: 32), environment: "sandbox")
+            XCTFail("Expired registration must fail")
+        } catch { }
+        XCTAssertNil(account.session)
+        XCTAssertNil(persistence.value)
+    }
+
 }

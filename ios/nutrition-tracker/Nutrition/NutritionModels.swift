@@ -390,6 +390,7 @@ struct NutritionChangeEvent: Codable, Equatable, Identifiable {
 struct NutritionOperationReceipt: Codable, Equatable { var id: UUID; var resultID: UUID?; var fingerprint: String? = nil }
 struct NutritionSnapshot: Codable, Equatable {
     var schemaVersion = 1
+    var serverRevision: Int? = nil
     var profile = NutritionProfile()
     var entries: [FoodEntry] = []
     var days: [NutritionDayLog] = []

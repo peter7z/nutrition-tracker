@@ -91,13 +91,7 @@ import XCTest
         XCTAssertFalse(app.buttons["Delete"].exists)
         tapTab("Progress")
         XCTAssertTrue(app.navigationBars["Progress"].waitForExistence(timeout: 5))
-        let activity = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Saved walk")).firstMatch
-        reveal(activity)
-        if !activity.exists {
-            let debug = XCTAttachment(string: app.debugDescription); debug.lifetime = .keepAlways; add(debug)
-            capture("missing-saved-activity")
-        }
-        XCTAssertTrue(activity.exists)
+        XCTAssertFalse(app.staticTexts["Saved walk"].exists)
         XCTAssertFalse(app.buttons["Add progress record"].exists)
         XCTAssertFalse(app.buttons["Actions for manual weight"].exists)
         XCTAssertFalse(app.buttons["Actions for manual activity"].exists)
@@ -130,6 +124,28 @@ import XCTest
     func testSpanishLightScreens() { captureSpanish(appearance: "light", largest: false) }
     func testSpanishDarkLargestTextScreens() { captureSpanish(appearance: "dark", largest: true) }
 
+    func testProgressWeekRemainsInteractiveWithTenYearsOfHistory() {
+        launch(progress: true, spanish: true, appearance: "light", longProgress: true)
+        tapTab("Progreso")
+        let range = app.segmentedControls["progress.weight.range"]
+        XCTAssertTrue(range.waitForExistence(timeout: 10))
+        let chart = app.descendants(matching: .any)["progress.weight.chart"].firstMatch
+        let period = app.staticTexts["progress.weight.period"]
+        for previousRange in ["Mes", "90 días", "Año"] {
+            range.buttons[previousRange].tap()
+            range.buttons["Semana"].tap()
+            XCTAssertTrue(range.buttons["Semana"].isSelected)
+            let latestPeriod = period.label
+            chart.swipeRight()
+            XCTAssertNotEqual(period.label, latestPeriod)
+            let latest = app.buttons["progress.weight.latest"]
+            XCTAssertTrue(latest.waitForExistence(timeout: 3))
+            latest.tap()
+            XCTAssertEqual(period.label, latestPeriod)
+        }
+        capture("progress-week-long-history-es")
+    }
+
     func testProgressWeightZoomAndSelection() {
         launch(progress: true, spanish: true, appearance: "light")
         tapTab("Progreso")
@@ -151,14 +167,12 @@ import XCTest
         XCTAssertTrue(range.buttons["Año"].isSelected)
         capture("progress-weight-year-es")
         range.buttons["Semana"].tap()
-        let expectedReview = "11 / 14 · 4 + 7 por semana"
-        let reviewWeights = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", expectedReview, expectedReview)).firstMatch
-        reveal(reviewWeights)
-        if !reviewWeights.exists {
-            let debug = XCTAttachment(string: app.debugDescription); debug.lifetime = .keepAlways; add(debug)
-            capture("progress-review-debug")
-        }
-        XCTAssertTrue(reviewWeights.exists, "Week zoom must keep all 14 days in the weekly review")
+        let reviewWeight = app.staticTexts["Peso medio observado"]
+        reveal(reviewWeight)
+        XCTAssertTrue(reviewWeight.exists)
+        XCTAssertFalse(app.staticTexts["Weight coverage"].exists)
+        XCTAssertFalse(app.staticTexts["Días con peso"].exists)
+        capture("progress-review-clean-es")
     }
 
     func testProgressWeightDarkLargestText() {
@@ -272,11 +286,12 @@ import XCTest
     }
 
     private func launch(reset: Bool = true, seed: Bool = false, progress: Bool = false, spanish: Bool = false, appearance: String? = nil, largest: Bool = false,
-                        signedOut: Bool = false, expired: Bool = false, offline: Bool = false) {
+                        signedOut: Bool = false, expired: Bool = false, offline: Bool = false, longProgress: Bool = false) {
         app.launchArguments = ["--ui-testing", "-AppleLanguages", spanish ? "(es)" : "(en)", "-AppleLocale", spanish ? "es_UY" : "en_US"]
         if reset { app.launchArguments.append("--reset-ui-testing") }
         if seed { app.launchArguments.append("--seed-ui-testing") }
         if progress { app.launchArguments.append("--seed-progress-ui-testing") }
+        if longProgress { app.launchArguments.append("--long-progress-ui-testing") }
         if signedOut { app.launchArguments.append("--signed-out-ui-testing") }
         if expired { app.launchArguments.append("--expired-session-ui-testing") }
         if offline { app.launchArguments.append("--login-offline-ui-testing") }

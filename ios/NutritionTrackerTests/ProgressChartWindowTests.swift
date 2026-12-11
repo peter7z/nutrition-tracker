@@ -75,4 +75,42 @@ import XCTest
         let review = ProgressAnalytics(timeZone: calendar.timeZone).weeklyReview(endingAt: day(0), weights: timeline.resolution, activities: [], intakes: [])
         XCTAssertEqual(review.weightDayCount, 14)
     }
+
+    func testMeanConnectsMissingDaysAndWeeksWithoutCreatingObservations() {
+        let offsets = [0, 1, 3, 10, 31, 90]
+        let observations = offsets.enumerated().map { index, offset in
+            WeightObservation(id: "w\(index)", date: day(offset), kg: 75 + Double(index), source: "manual")
+        }
+        let timeline = ProgressWeightTimeline(analytics: ProgressAnalytics(timeZone: calendar.timeZone),
+                                              observations: observations, choices: [:])
+
+        XCTAssertEqual(timeline.averagePoints.map(\.segment), [0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(timeline.averagePoints.map(\.day), offsets.map { day($0) })
+        XCTAssertEqual(timeline.weightPoints.count, observations.count)
+        XCTAssertEqual(timeline.averages.map(\.contributingDayCount), [1, 2, 3, 1, 1, 1])
+        XCTAssertEqual(timeline.averagePoints.last?.kilograms, 80)
+    }
+
+    func testMeanStartsNewSegmentsAfterSixtyDaysWithoutObservations() {
+        let offsets = [0, 59, 119, 120, 210]
+        let observations = offsets.enumerated().map { index, offset in
+            WeightObservation(id: "w\(index)", date: day(offset), kg: 75, source: "manual")
+        }
+        let timeline = ProgressWeightTimeline(analytics: ProgressAnalytics(timeZone: calendar.timeZone),
+                                              observations: observations.reversed(), choices: [:])
+
+        XCTAssertEqual(timeline.averagePoints.map(\.segment), [0, 0, 1, 1, 2])
+    }
+
+    func testWeekAxisTickCountIsBoundedWithTenYearsOfHistoryAndFollowsViewport() {
+        for position in [day(-6), day(-1_500), day(-3_650)] {
+            let window = ProgressChartWindow(days: 7, position: position, earliest: day(-3_650),
+                                             today: day(0), calendar: calendar)
+            let ticks = window.nearbyWeekAxisDates
+            XCTAssertEqual(ticks.count, 22)
+            XCTAssertEqual(ticks.first, calendar.date(byAdding: .day, value: -7, to: window.start))
+            XCTAssertEqual(ticks.last, calendar.date(byAdding: .day, value: 14, to: window.start))
+            XCTAssertEqual(ticks.filter { window.contains($0) }.count, 7)
+        }
+    }
 }

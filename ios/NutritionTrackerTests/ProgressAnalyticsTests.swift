@@ -143,6 +143,25 @@ import XCTest
         XCTAssertEqual(summary.activity.durationObservationCount, 0)
     }
 
+    func testMacroAveragesUseLatestDailyValuesAndPreserveMissingData() {
+        let summary = analytics.weeklyReview(
+            endingAt: date(14), weights: analytics.resolveWeights([]), activities: [],
+            intakes: [
+                DailyIntakeObservation(date: date(0), carbohydratesGrams: 999, fatGrams: 999, isComplete: true),
+                DailyIntakeObservation(date: date(1), carbohydratesGrams: 100, fatGrams: 20, isComplete: false),
+                DailyIntakeObservation(date: date(1).addingTimeInterval(3600), carbohydratesGrams: 200, fatGrams: 40, isComplete: false),
+                DailyIntakeObservation(date: date(2), carbohydratesGrams: 0, isComplete: false),
+                DailyIntakeObservation(date: date(3), carbohydratesGrams: .infinity, fatGrams: -1, isComplete: true),
+                DailyIntakeObservation(date: date(4), fatGrams: 60, isComplete: false)
+            ]
+        )
+        XCTAssertEqual(summary.averageCarbohydratesGramsPerObservedDay, 100)
+        XCTAssertEqual(summary.averageFatGramsPerObservedDay, 50)
+        let empty = analytics.weeklyReview(endingAt: date(14), weights: analytics.resolveWeights([]), activities: [], intakes: [])
+        XCTAssertNil(empty.averageCarbohydratesGramsPerObservedDay)
+        XCTAssertNil(empty.averageFatGramsPerObservedDay)
+    }
+
     func testInvalidNutrientAmountsDoNotBecomeCoverageOrTotals() {
         let summary = analytics.weeklyReview(
             endingAt: date(14),
@@ -159,5 +178,39 @@ import XCTest
         XCTAssertNil(summary.proteinGrams)
         XCTAssertEqual(summary.proteinCoverageDays, 0)
         XCTAssertEqual(summary.completeNutritionDays, 2, "Explicit completeness remains separate from nutrient-field coverage")
+    }
+
+    func testReviewWeightChangesUseObservedEndpointsAndPriorHistoryForMean() {
+        let observations = [
+            WeightObservation(id: "before", date: date(0), kg: 90, source: "manual"),
+            WeightObservation(id: "first", date: date(2), kg: 80, source: "manual"),
+            WeightObservation(id: "middle", date: date(10), kg: 78, source: "manual"),
+            WeightObservation(id: "last", date: date(13), kg: 76, source: "manual"),
+            WeightObservation(id: "after", date: date(15), kg: 60, source: "manual")
+        ]
+        let summary = analytics.weeklyReview(endingAt: date(14),
+            weights: analytics.resolveWeights(observations.reversed()), activities: [], intakes: [])
+
+        XCTAssertEqual(summary.totalWeightChangeKg, -4)
+        // First mean is (90 + 80) / 2; last mean is (78 + 76) / 2.
+        XCTAssertEqual(summary.movingMeanWeightChangeKg, -8)
+    }
+
+    func testReviewWeightChangesNeedTwoObservedDaysAndPreserveZeroAndGain() {
+        for count in 0...2 {
+            let observations = (0..<count).map {
+                WeightObservation(id: "w\($0)", date: date(2 + $0), kg: 80, source: "manual")
+            }
+            let summary = analytics.weeklyReview(endingAt: date(14),
+                weights: analytics.resolveWeights(observations), activities: [], intakes: [])
+            XCTAssertEqual(summary.totalWeightChangeKg, count == 2 ? 0 : nil)
+            XCTAssertEqual(summary.movingMeanWeightChangeKg, count == 2 ? 0 : nil)
+        }
+        let gain = analytics.weeklyReview(endingAt: date(14), weights: analytics.resolveWeights([
+            WeightObservation(id: "first", date: date(1), kg: 80, source: "manual"),
+            WeightObservation(id: "last", date: date(14), kg: 82, source: "manual")
+        ]), activities: [], intakes: [])
+        XCTAssertEqual(gain.totalWeightChangeKg, 2)
+        XCTAssertEqual(gain.movingMeanWeightChangeKg, 2)
     }
 }

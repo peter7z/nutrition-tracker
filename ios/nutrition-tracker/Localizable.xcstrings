@@ -446,6 +446,26 @@
         }
       }
     },
+    "Total weight change" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambio de peso total"
+          }
+        }
+      }
+    },
+    "7-day mean change" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambio del promedio de 7 días"
+          }
+        }
+      }
+    },
     "14-day review" : {
       "localizations" : {
         "es" : {
@@ -698,6 +718,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Se subirá el historial de peso disponible y luego las mediciones nuevas y los borrados. Podés detener la sincronización y borrar la copia del servidor cuando quieras."
+          }
+        }
+      }
+    },
+    "Average carbohydrates" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Carbohidratos medios"
+          }
+        }
+      }
+    },
+    "Average fat" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grasas medias"
+          }
+        }
+      }
+    },
+    "Average activity" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actividad media"
+          }
+        }
+      }
+    },
+    "Average active energy" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Energía activa media"
+          }
+        }
+      }
+    },
+    "min/day" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "min/día"
+          }
+        }
+      }
+    },
+    "Averages use days with recorded data within this period." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los promedios usan los días con datos registrados dentro de este período."
           }
         }
       }
@@ -3000,6 +3080,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tocá la gráfica para ver las mediciones"
+          }
+        }
+      }
+    },
+    "kcal/day" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "kcal/día"
+          }
+        }
+      }
+    },
+    "g/day" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "g/día"
           }
         }
       }

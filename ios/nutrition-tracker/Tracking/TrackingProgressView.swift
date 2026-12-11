@@ -18,11 +18,6 @@ private enum ProgressWeightRange: Int, CaseIterable, Identifiable {
     }
 }
 
-private enum WeightRecordReference {
-    case local(ManualWeightEntry)
-    case health(HealthSampleRecord)
-}
-
 private struct ResolvedActivityCandidate: Identifiable {
     let source: String
     let title: String
@@ -61,28 +56,12 @@ struct TrackingProgressView: View {
     @Environment(HealthSyncModel.self) private var health
     @Environment(\.legacyHistory) private var history
     @Environment(\.locale) private var locale
-    @State private var selectedRange: ProgressWeightRange = .days30
-    @State private var selectedWeightDate: Date?
-    @State private var weightScrollPosition: Date?
     @State private var weightTimeline = ProgressWeightTimeline()
-
-    private let weightColor = Color("NutritionGreen")
 
     private var calendar: Calendar { nutrition.snapshot.profile.calendar }
     private var now: Date { .now }
     private var today: Date { calendar.startOfDay(for: now) }
     private var analytics: ProgressAnalytics { ProgressAnalytics(timeZone: calendar.timeZone) }
-
-    private var weightReferences: [String: WeightRecordReference] {
-        var result = [String: WeightRecordReference]()
-        for value in nutrition.snapshot.weights {
-            result[weightID(value)] = .local(value)
-        }
-        for value in health.snapshot.samples where value.metric == .weight {
-            result[healthWeightID(value)] = .health(value)
-        }
-        return result
-    }
 
     private var weightObservations: [WeightObservation] {
         let local = TrackingBridge.accountWeights(manual: nutrition.snapshot, health: health.snapshot).map { value in
@@ -111,80 +90,6 @@ struct TrackingProgressView: View {
     }
 
     private var weightResolution: WeightResolution { weightTimeline.resolution }
-
-    private var weightWindow: ProgressChartWindow {
-        ProgressChartWindow(days: selectedRange.rawValue, position: weightScrollPosition,
-                            earliest: weightResolution.rawObservations.first?.date, today: today, calendar: calendar)
-    }
-
-    private var rangeStart: Date { weightWindow.start }
-    private var rangeEnd: Date { weightWindow.end }
-
-    private var chartScrollPosition: Binding<Date> {
-        Binding(get: { weightScrollPosition ?? weightWindow.latestStart }, set: { weightScrollPosition = $0 })
-    }
-
-    private var weightDomain: ClosedRange<Double> {
-        let values = rangedWeights.map(\.observation.kg) + rangedAverages.map(\.averageKg)
-        if values.isEmpty, let nearest = weightResolution.dailyWeights.min(by: {
-            abs($0.date.timeIntervalSince(rangeStart)) < abs($1.date.timeIntervalSince(rangeStart))
-        }) {
-            return ProgressChartScale.weightDomain(values: [nearest.observation.kg])
-        }
-        return ProgressChartScale.weightDomain(values: values)
-    }
-
-    private var highlightedWeight: DailyWeight? {
-        guard let selectedWeightDate else { return nil }
-        return rangedWeights.min { abs(chartDate($0.date).timeIntervalSince(selectedWeightDate)) < abs(chartDate($1.date).timeIntervalSince(selectedWeightDate)) }
-    }
-
-    private func chartDate(_ date: Date) -> Date {
-        calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
-    }
-
-    private var weightAxisStride: Int {
-        switch selectedRange {
-        case .days7: 1
-        case .days30: 7
-        case .days90: 21
-        case .days365: 3
-        }
-    }
-
-    private var rangedWeights: [DailyWeight] {
-        weightResolution.dailyWeights.filter { weightWindow.contains($0.date) }
-    }
-
-    private var rangedRawWeights: [WeightObservation] {
-        weightResolution.rawObservations.filter {
-            let day = calendar.startOfDay(for: $0.date)
-            return weightWindow.contains(day)
-        }
-    }
-
-    private var rangedAverages: [MovingWeightAverage] {
-        weightTimeline.averages.filter { weightWindow.contains($0.date) }
-    }
-
-    private var segmentedAverages: [SegmentedWeightAverage] {
-        let bufferStart = calendar.date(byAdding: .day, value: -7, to: rangeStart) ?? rangeStart
-        let bufferEnd = calendar.date(byAdding: .day, value: 7, to: rangeEnd) ?? rangeEnd
-        return weightTimeline.segmentedAverages.filter { $0.point.date >= bufferStart && $0.point.date < bufferEnd }
-    }
-
-    private var chartWeights: [DailyWeight] {
-        let bufferStart = calendar.date(byAdding: .day, value: -7, to: rangeStart) ?? rangeStart
-        let bufferEnd = calendar.date(byAdding: .day, value: 7, to: rangeEnd) ?? rangeEnd
-        return weightResolution.dailyWeights.filter { $0.date >= bufferStart && $0.date < bufferEnd }
-    }
-
-    private var rangedWeightConflicts: [WeightConflictGroup] {
-        weightResolution.conflictGroups.filter {
-            weightResolution.unresolvedConflictGroupIDs.contains($0.id)
-                && $0.observations.contains { weightWindow.contains(calendar.startOfDay(for: $0.date)) }
-        }
-    }
 
     private var activityDays: [ResolvedActivityDay] {
         var dayCandidates = [String: [ResolvedActivityCandidate]]()
@@ -297,35 +202,13 @@ struct TrackingProgressView: View {
         )
     }
 
-
-
-    private var selectedActivitySummary: (duration: Double?, durationDays: Int, durationSamples: Int, energy: Double?, energyDays: Int, energySamples: Int, unresolvedDays: Int) {
-        let selected = resolvedActivityDays.compactMap(\.selected)
-        let durationDays = selected.filter { $0.durationMinutes?.isFinite == true && ($0.durationMinutes ?? -1) >= 0 }
-        let energyDays = selected.filter { $0.activeEnergyKcal?.isFinite == true && ($0.activeEnergyKcal ?? -1) >= 0 }
-        let durationValues = durationDays.compactMap(\.durationMinutes)
-        let energyValues = energyDays.compactMap(\.activeEnergyKcal)
-        return (
-            durationValues.isEmpty ? nil : durationValues.reduce(0, +),
-            durationDays.count,
-            durationDays.reduce(0) { $0 + $1.durationObservationCount },
-            energyValues.isEmpty ? nil : energyValues.reduce(0, +),
-            energyDays.count,
-            energyDays.reduce(0) { $0 + $1.energyObservationCount },
-            resolvedActivityDays.filter(\.isUnresolved).count
-        )
-    }
-
     var body: some View {
         NavigationStack {
             List {
                 if let errorKey = nutrition.errorKey { Section { OperationErrorView(key: errorKey) } }
                 if let errorKey = health.errorKey { Section { OperationErrorView(key: errorKey) } }
 
-                weightSection
-                weightConflictSection
-                activitySection
-                activityConflictSection
+                ProgressWeightSection(timeline: weightTimeline, calendar: calendar, today: today)
                 weeklyReviewSection
             }
             .listStyle(.insetGrouped)
@@ -342,28 +225,178 @@ struct TrackingProgressView: View {
         }
     }
 
-    private var weightSection: some View {
+    private var weeklyReviewSection: some View {
+        let review = weeklyReview
+        return Section {
+            Text(review.startDate, format: .dateTime.day().month())
+                + Text(" – ")
+                + Text(review.endDate, format: .dateTime.day().month().year())
+
+            nutrientReviewRow(title: "Average calories", average: review.averageCaloriesKcalPerObservedDay, unit: "kcal/day")
+            nutrientReviewRow(title: "Average protein", average: review.averageProteinGramsPerObservedDay, unit: "g/day")
+
+            nutrientReviewRow(title: "Average carbohydrates", average: review.averageCarbohydratesGramsPerObservedDay, unit: "g/day")
+            nutrientReviewRow(title: "Average fat", average: review.averageFatGramsPerObservedDay, unit: "g/day")
+
+            LabeledContent("Mean observed weight") {
+                if let kg = review.meanWeightKg { Text("\(kg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kg") }
+                else { Text("Unknown").foregroundStyle(.secondary) }
+            }
+            weightChangeReviewRow(title: "Total weight change", change: review.totalWeightChangeKg)
+            weightChangeReviewRow(title: "7-day mean change", change: review.movingMeanWeightChangeKg)
+            nutrientReviewRow(title: "Average active energy", average: averageActiveEnergy(review.activity), unit: "kcal/day")
+        } header: { Text("14-day review") } footer: {
+            Text("Averages use days with recorded data within this period.")
+        }
+    }
+
+    private func weightChangeReviewRow(title: LocalizedStringKey, change: Double?) -> some View {
+        LabeledContent(title) {
+            if let change {
+                Text("\(change.formatted(.number.sign(strategy: .always()).precision(.fractionLength(1)).locale(locale))) kg")
+            } else { Text("Unknown").foregroundStyle(.secondary) }
+        }
+    }
+
+    private func averageActiveEnergy(_ activity: ActivitySummary) -> Double? {
+        guard let energy = activity.activeEnergyKcal, activity.activeEnergyObservationCount > 0 else { return nil }
+        return energy / Double(activity.activeEnergyObservationCount)
+    }
+
+    private func nutrientReviewRow(title: LocalizedStringKey, average: Double?, unit: LocalizedStringKey) -> some View {
+        LabeledContent(title) {
+            if let average {
+                (Text(average, format: .number.precision(.fractionLength(0...1))) + Text(" ") + Text(unit))
+            } else { Text("Unknown").foregroundStyle(.secondary) }
+        }
+    }
+
+    private func weightID(_ entry: ManualWeightEntry) -> String { "\(entry.source.rawValue)-\(entry.id.uuidString)" }
+    private func healthWeightID(_ record: HealthSampleRecord) -> String { "health-\(record.id.uuidString)" }
+    private func healthSourceKey(_ record: HealthSampleRecord) -> String {
+        let sourceID = record.sourceBundleIdentifier.isEmpty ? record.sourceName : record.sourceBundleIdentifier
+        return "health:\(sourceID)"
+    }
+
+    private func isValid(_ value: ManualActivityEntry) -> Bool {
+        (value.durationMinutes.map { $0.isFinite && $0 >= 0 } ?? true)
+            && (value.activeEnergy.map { $0.isFinite && $0 >= 0 } ?? true)
+    }
+
+}
+
+private extension ProgressWeightPlotPoint {
+    var dateLabel: Text { Text(day, format: .dateTime.day().month().year()) }
+    var meanLabel: Text { Text("7-day moving average") }
+    var weightLabel: Text { Text("\(kilograms, format: .number.precision(.fractionLength(1))) kilograms") }
+}
+
+private struct ProgressWeightSection: View {
+    let timeline: ProgressWeightTimeline
+    let calendar: Calendar
+    let today: Date
+
+    @Environment(\.locale) private var locale
+    @State private var selectedRange: ProgressWeightRange = .days30
+    @State private var selectedWeightDate: Date?
+    @State private var viewportPosition: Date?
+    @State private var scroll = ProgressWeightScroll()
+
+    private let weightColor = Color("NutritionGreen")
+
+    private var weightWindow: ProgressChartWindow {
+        window(for: selectedRange, at: viewportPosition)
+    }
+
+    private var rangeStart: Date { weightWindow.start }
+    private var rangeEnd: Date { weightWindow.end }
+
+    private var chartScrollPosition: Binding<Date> {
+        let latestStart = weightWindow.latestStart
+        return Binding(
+            get: { scroll.position ?? viewportPosition ?? latestStart },
+            set: { position in
+                if selectedWeightDate != nil && scroll.position != position {
+                    selectedWeightDate = nil
+                }
+                scroll.track(position) { position in
+                    let start = window(for: selectedRange, at: position).start
+                    if start != weightWindow.start { viewportPosition = start }
+                }
+            }
+        )
+    }
+
+    private func window(for range: ProgressWeightRange, at position: Date?) -> ProgressChartWindow {
+        ProgressChartWindow(days: range.rawValue, position: position,
+                            earliest: timeline.resolution.rawObservations.first?.date, today: today, calendar: calendar)
+    }
+
+    private func jump(to position: Date?) {
+        scroll.jump(to: position)
+        viewportPosition = position
+    }
+
+    private func selectRange(_ range: ProgressWeightRange) {
+        guard range != selectedRange else { return }
+        let previous = window(for: selectedRange, at: scroll.position ?? viewportPosition)
+        let newStart = calendar.date(byAdding: .day, value: -range.rawValue, to: previous.end)
+        selectedWeightDate = nil
+        jump(to: previous.isLatest ? nil : window(for: range, at: newStart).start)
+        selectedRange = range
+    }
+
+    private var weightDomain: ClosedRange<Double> {
+        let values = rangedWeights.map(\.observation.kg) + rangedAverages.map(\.averageKg)
+        if values.isEmpty, let nearest = timeline.resolution.dailyWeights.min(by: {
+            abs($0.date.timeIntervalSince(rangeStart)) < abs($1.date.timeIntervalSince(rangeStart))
+        }) {
+            return ProgressChartScale.weightDomain(values: [nearest.observation.kg])
+        }
+        return ProgressChartScale.weightDomain(values: values)
+    }
+
+    private var highlightedWeight: DailyWeight? {
+        guard let selectedWeightDate else { return nil }
+        return rangedWeights.min { abs(chartDate($0.date).timeIntervalSince(selectedWeightDate)) < abs(chartDate($1.date).timeIntervalSince(selectedWeightDate)) }
+    }
+
+    private func chartDate(_ date: Date) -> Date {
+        calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date) ?? date
+    }
+
+    private var weightAxisStride: Int {
+        switch selectedRange {
+        case .days7: 1
+        case .days30: 7
+        case .days90: 21
+        case .days365: 3
+        }
+    }
+
+    private var rangedWeights: [DailyWeight] {
+        let window = weightWindow
+        return timeline.resolution.dailyWeights.filter { window.contains($0.date) }
+    }
+
+    private var rangedAverages: [MovingWeightAverage] {
+        let window = weightWindow
+        return timeline.averages.filter { window.contains($0.date) }
+    }
+
+    var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 22) {
                 weightChartHeader
-                Picker("Range", selection: $selectedRange) {
+                Picker("Range", selection: Binding(get: { selectedRange }, set: selectRange)) {
                     ForEach(ProgressWeightRange.allCases) { range in Text(LocalizedStringKey(range.title)).tag(range) }
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("progress.weight.range")
-                .onChange(of: selectedRange) { oldRange, newRange in
-                    selectedWeightDate = nil
-                    guard let position = weightScrollPosition else { return }
-                    let oldWindow = ProgressChartWindow(days: oldRange.rawValue, position: position,
-                                                       earliest: weightResolution.rawObservations.first?.date, today: today, calendar: calendar)
-                    let newStart = calendar.date(byAdding: .day, value: -newRange.rawValue, to: oldWindow.end)
-                    weightScrollPosition = ProgressChartWindow(days: newRange.rawValue, position: newStart,
-                                                              earliest: weightResolution.rawObservations.first?.date, today: today, calendar: calendar).start
-                }
 
                 weightPeriodHeader
 
-                if weightResolution.dailyWeights.isEmpty {
+                if timeline.resolution.dailyWeights.isEmpty {
                     progressEmptyState(
                         title: "No weight data in this range",
                         description: "Connect Apple Health or review your saved readings.",
@@ -379,26 +412,8 @@ struct TrackingProgressView: View {
             .padding(.vertical, 8)
             .listRowSeparator(.hidden)
 
-            LabeledContent("Weight coverage") {
-                Text("\(rangedWeights.count) days · \(rangedRawWeights.count) raw readings")
-            }
-            LabeledContent("Unresolved matches") { Text("\(rangedWeightConflicts.count)") }
-            Text("The daily point uses the latest valid reading that day. The moving average uses only available daily readings in the prior seven calendar days.")
-                .font(.footnote).foregroundStyle(.secondary)
-
-            DisclosureGroup("Weight readings") {
-                if rangedRawWeights.isEmpty {
-                    Text("No saved weight readings.").foregroundStyle(.secondary)
-                } else {
-                    ForEach(rangedRawWeights.sorted { $0.date > $1.date }) { observation in
-                        weightRecordRow(observation)
-                    }
-                }
-            }
-            NavigationLink("View original Apple Health records") { HealthHistoryView() }
-        } header: { Text("Weight") } footer: {
-            Text("All saved measurements are read-only here.")
-        }
+        } header: { Text("Weight") }
+        .onDisappear { scroll.jump(to: scroll.position) }
     }
 
     private var weightChartHeader: some View {
@@ -419,7 +434,7 @@ struct TrackingProgressView: View {
                 }
                 Text(point.date, format: .dateTime.day().month(.abbreviated).year())
                     .font(.caption).foregroundStyle(.secondary)
-            } else if !weightResolution.dailyWeights.isEmpty {
+            } else if !timeline.resolution.dailyWeights.isEmpty {
                 Text("No weight data in this range").font(.headline)
             }
         }
@@ -437,7 +452,7 @@ struct TrackingProgressView: View {
             if !weightWindow.isLatest {
                 Button("Latest") {
                     selectedWeightDate = nil
-                    withAnimation(.easeInOut(duration: 0.25)) { weightScrollPosition = weightWindow.latestStart }
+                    jump(to: weightWindow.latestStart)
                 }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.borderless)
@@ -468,36 +483,42 @@ struct TrackingProgressView: View {
         }
     }
 
+    private var plotDate: PlottableProjection<ProgressWeightPlotPoint, Date> { .value("Date", \.date) }
+    private var plotMean: PlottableProjection<ProgressWeightPlotPoint, Double> { .value("7-day mean", \.kilograms) }
+    private var plotSegment: PlottableProjection<ProgressWeightPlotPoint, Int> { .value("Mean segment", \.segment) }
+
+    private func meanFill(baseline: Double) -> some ChartContent {
+        let floor: PlottableProjection<ProgressWeightPlotPoint, Double> = .value("Baseline", baseline)
+        return AreaPlot(timeline.averagePoints, x: plotDate, yStart: floor, yEnd: plotMean, series: plotSegment)
+            .foregroundStyle(LinearGradient(colors: [weightColor.opacity(0.18), weightColor.opacity(0.01)], startPoint: .top, endPoint: .bottom))
+            .accessibilityHidden(true)
+    }
+
+    private var meanLine: some ChartContent {
+        let line = LinePlot(timeline.averagePoints, x: plotDate, y: plotMean, series: plotSegment)
+        return line
+            .accessibilityLabel(\.meanLabel)
+            .accessibilityValue(\.weightLabel)
+            .foregroundStyle(weightColor)
+            .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            .interpolationMethod(.linear)
+    }
+
+    private var dailyPoints: some ChartContent {
+        let weight: PlottableProjection<ProgressWeightPlotPoint, Double> = .value("Weight", \.kilograms)
+        return PointPlot(timeline.weightPoints, x: plotDate, y: weight)
+            .accessibilityLabel(\.dateLabel)
+            .accessibilityValue(\.weightLabel)
+            .foregroundStyle(Color.secondary.opacity(0.65))
+            .symbolSize(selectedRange == .days365 ? 16 : 30)
+    }
+
     private var weightChart: some View {
         let domain = weightDomain
         return Chart {
-            ForEach(segmentedAverages) { item in
-                AreaMark(
-                    x: .value("Date", chartDate(item.point.date)),
-                    yStart: .value("Baseline", domain.lowerBound),
-                    yEnd: .value("7-day mean", item.point.averageKg),
-                    series: .value("Mean segment", item.segment)
-                )
-                .foregroundStyle(LinearGradient(colors: [weightColor.opacity(0.18), weightColor.opacity(0.01)], startPoint: .top, endPoint: .bottom))
-                .accessibilityHidden(true)
-                LineMark(
-                    x: .value("Date", chartDate(item.point.date)),
-                    y: .value("7-day mean", item.point.averageKg),
-                    series: .value("Mean segment", item.segment)
-                )
-                .foregroundStyle(weightColor)
-                .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                .interpolationMethod(.linear)
-                .accessibilityLabel("7-day moving average")
-                .accessibilityValue("\(item.point.averageKg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kilograms")
-            }
-            ForEach(chartWeights) { point in
-                PointMark(x: .value("Date", chartDate(point.date)), y: .value("Weight", point.observation.kg))
-                    .foregroundStyle(Color.secondary.opacity(0.65))
-                    .symbolSize(selectedRange == .days365 ? 16 : 30)
-                    .accessibilityLabel(Text(point.date, format: .dateTime.day().month().year()))
-                    .accessibilityValue("\(point.observation.kg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kilograms")
-            }
+            meanFill(baseline: domain.lowerBound)
+            meanLine
+            dailyPoints
             if let point = highlightedWeight {
                 RuleMark(x: .value("Date", chartDate(point.date)))
                     .foregroundStyle(weightColor.opacity(0.35))
@@ -512,14 +533,13 @@ struct TrackingProgressView: View {
         .chartYScale(domain: domain)
         .chartXScale(domain: weightWindow.historyStart...(calendar.date(byAdding: .day, value: 1, to: today) ?? today))
         .chartScrollableAxes(.horizontal)
-        .chartXVisibleDomain(length: weightWindow.duration)
+        .chartXVisibleDomain(length: window(for: selectedRange, at: nil).duration)
         .chartScrollPosition(x: chartScrollPosition)
         .chartScrollTargetBehavior(.valueAligned(matching: DateComponents(hour: 0, minute: 0, second: 0), majorAlignment: .page))
         .chartXSelection(value: $selectedWeightDate)
         .chartGesture { proxy in
             SpatialTapGesture().onEnded { proxy.selectXValue(at: $0.location.x) }
         }
-        .onChange(of: weightScrollPosition) { _, _ in selectedWeightDate = nil }
         .chartLegend(.hidden)
         .chartYAxis {
             AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) {
@@ -530,19 +550,28 @@ struct TrackingProgressView: View {
             }
         }
         .chartXAxis {
-            AxisMarks(values: .stride(by: selectedRange == .days365 ? .month : .day, count: weightAxisStride, calendar: calendar)) { value in
-                if let date = value.as(Date.self) {
-                    AxisValueLabel {
-                        Group {
-                            if selectedRange == .days7 {
-                                Text(date, format: .dateTime.weekday(.abbreviated))
-                            } else if selectedRange == .days365 {
-                                Text(date, format: .dateTime.month(.abbreviated))
-                            } else {
-                                Text(date, format: .dateTime.day().month(.abbreviated))
-                            }
+            if selectedRange == .days7 {
+                AxisMarks(values: weightWindow.nearbyWeekAxisDates) { value in
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel {
+                            Text(date, format: .dateTime.weekday(.abbreviated))
+                                .font(.caption2).fixedSize()
                         }
-                        .font(.caption2).fixedSize()
+                    }
+                }
+            } else {
+                AxisMarks(values: .stride(by: selectedRange == .days365 ? .month : .day, count: weightAxisStride, calendar: calendar)) { value in
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel {
+                            Group {
+                                if selectedRange == .days365 {
+                                    Text(date, format: .dateTime.month(.abbreviated))
+                                } else {
+                                    Text(date, format: .dateTime.day().month(.abbreviated))
+                                }
+                            }
+                            .font(.caption2).fixedSize()
+                        }
                     }
                 }
             }
@@ -551,7 +580,11 @@ struct TrackingProgressView: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel("Daily weight and 7-day moving average")
         .accessibilityIdentifier("progress.weight.chart")
-        .id(selectedRange)
+        // Apply new bounds in one update, keeping the same chart and plots.
+        .transaction {
+            $0.animation = nil
+            $0.disablesAnimations = true
+        }
     }
 
     private var weightChartLegend: some View {
@@ -576,70 +609,6 @@ struct TrackingProgressView: View {
         }
     }
 
-    @ViewBuilder private var weightConflictSection: some View {
-        if !rangedWeightConflicts.isEmpty {
-            Section {
-                ForEach(rangedWeightConflicts) { group in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Possible duplicate weight readings").font(.headline)
-                        Text("Overlapping data is excluded until its source is resolved.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        ForEach(group.observations) { observation in
-                            Group {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(weightSourceName(for: observation.id))
-                                        Text(observation.date, format: .dateTime.day().month().hour().minute())
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text("\(observation.kg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kg")
-                                }
-                            }
-                        }
-
-                    }
-                    .padding(.vertical, 5)
-                }
-            } header: { Text("Overlapping sources") }
-        }
-    }
-
-    private var activitySection: some View {
-        Section {
-            if resolvedActivityDays.isEmpty {
-                progressEmptyState(
-                    title: "No activity data",
-                    description: "Connect Apple Health to view daily exercise and active energy.",
-                    systemImage: "figure.walk"
-                )
-            } else {
-                LabeledContent("Known duration") {
-                    if let minutes = selectedActivitySummary.duration {
-                        Text("\(minutes.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) min · \(selectedActivitySummary.durationSamples) records on \(selectedActivitySummary.durationDays) / 14 days")
-                    } else { Text("Unknown").foregroundStyle(.secondary) }
-                }
-                LabeledContent("Known active energy") {
-                    if let energy = selectedActivitySummary.energy {
-                        Text("\(energy.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) kcal · \(selectedActivitySummary.energySamples) records on \(selectedActivitySummary.energyDays) / 14 days")
-                    } else { Text("Unknown").foregroundStyle(.secondary) }
-                }
-                if selectedActivitySummary.unresolvedDays > 0 {
-                    Text("\(selectedActivitySummary.unresolvedDays) days have unresolved overlapping activity sources.")
-                        .font(.footnote).foregroundStyle(.orange)
-                }
-                Text("Activity is shown separately. It does not increase the food budget. Missing duration or energy stays unknown.")
-                    .font(.footnote).foregroundStyle(.secondary)
-
-                ForEach(resolvedActivityDays) { day in
-                    activityDayRow(day)
-                }
-            }
-        } header: { Text("Activity") } footer: {
-            Text("Apple Health activity uses merged daily exercise minutes and active-energy statistics. Individual workouts are not added again.")
-        }
-    }
-
     private func progressEmptyState(
         title: LocalizedStringKey,
         description: LocalizedStringKey,
@@ -657,188 +626,6 @@ struct TrackingProgressView: View {
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
         .listRowBackground(Color.clear)
-    }
-
-    @ViewBuilder private var activityConflictSection: some View {
-        let conflicts = resolvedActivityDays.filter(\.isUnresolved)
-        if !conflicts.isEmpty {
-            Section("Overlapping activity sources") {
-                ForEach(conflicts) { day in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(day.date, format: .dateTime.weekday(.wide).day().month().year()).font(.headline)
-                        Text("Overlapping data is excluded until its source is resolved.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        ForEach(day.candidates) { candidate in
-                            Group {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(candidate.title)
-                                        Text(verbatim: candidate.detail).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text(activityCandidateValue(candidate)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 5)
-                }
-            }
-        }
-    }
-
-    private var weeklyReviewSection: some View {
-        Section {
-            Text(weeklyReview.startDate, format: .dateTime.day().month())
-                + Text(" – ")
-                + Text(weeklyReview.endDate, format: .dateTime.day().month().year())
-
-            LabeledContent("Complete nutrition days") {
-                Text("\(weeklyReview.completeNutritionDays) / 14")
-            }
-            LabeledContent("Incomplete nutrition days") {
-                Text("\(weeklyReview.incompleteNutritionDays) / 14")
-            }
-            nutrientReviewRow(title: "Average calories", average: weeklyReview.averageCaloriesKcalPerObservedDay, unit: "kcal/day", coverage: weeklyReview.caloriesCoverageDays)
-            nutrientReviewRow(title: "Average protein", average: weeklyReview.averageProteinGramsPerObservedDay, unit: "g/day", coverage: weeklyReview.proteinCoverageDays)
-
-            LabeledContent("Weight days") {
-                Text("\(weeklyReview.weightDayCount) / 14 · \(weeklyReview.firstWeekWeightDayCount) + \(weeklyReview.secondWeekWeightDayCount) by week")
-            }
-            LabeledContent("Mean observed weight") {
-                if let kg = weeklyReview.meanWeightKg { Text("\(kg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kg") }
-                else { Text("Unknown").foregroundStyle(.secondary) }
-            }
-            LabeledContent("Unresolved weight matches") { Text("\(weeklyReview.unresolvedWeightConflictCount)") }
-
-            Text("A goal review needs at least 10 of 14 explicitly complete nutrition days and 6 weight days, with at least 3 weight days in each 7-day week.")
-                .font(.footnote).foregroundStyle(.secondary)
-            Text("These are summaries of recorded observations. They do not explain why weight changed. Unknown values remain missing, and activity is separate from food intake.")
-                .font(.footnote).foregroundStyle(.secondary)
-
-            if weeklyReview.isEligibleForGoalReview {
-                Text("There is enough recorded coverage to review your goals. No goal change is proposed automatically.")
-                    .font(.subheadline)
-            } else {
-                Label("More complete records are needed before a goal review.", systemImage: "info.circle")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        } header: { Text("14-day review") } footer: {
-            Text("Complete days require explicitly recorded whole-day totals. Logged meals alone and Apple Health totals do not prove that a day is complete.")
-        }
-    }
-
-    private func nutrientReviewRow(title: LocalizedStringKey, average: Double?, unit: String, coverage: Int) -> some View {
-        LabeledContent(title) {
-            if let average {
-                Text("\(average.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) \(unit) · \(coverage) days")
-            } else { Text("Unknown · 0 days").foregroundStyle(.secondary) }
-        }
-    }
-
-    @ViewBuilder private func weightRecordRow(_ observation: WeightObservation) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("\(observation.kg.formatted(.number.precision(.fractionLength(1)).locale(locale))) kg").font(.headline)
-                    Text(weightSourceName(for: observation.id)).font(.caption).foregroundStyle(.secondary)
-                }
-                Text(observation.date, format: .dateTime.day().month().year().hour().minute())
-                    .font(.caption).foregroundStyle(.secondary)
-                if case let .health(record)? = weightReferences[observation.id] {
-                    Text(verbatim: record.sourceBundleIdentifier).font(.caption2).foregroundStyle(.tertiary)
-                    if let deviceName = record.deviceName { Text(verbatim: deviceName).font(.caption2).foregroundStyle(.tertiary) }
-                }
-            }
-            Spacer(minLength: 8)
-            Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                .accessibilityLabel("Read-only record")
-        }
-        .padding(.vertical, 3)
-    }
-
-    @ViewBuilder private func activityDayRow(_ day: ResolvedActivityDay) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(day.date, format: .dateTime.weekday(.abbreviated).day().month())
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                if day.isUnresolved { Text("Overlapping sources").font(.caption).foregroundStyle(.orange) }
-                else if let selected = day.selected { Text(selected.title).font(.caption).foregroundStyle(.secondary) }
-            }
-            if day.isUnresolved {
-                Text("Overlapping data is excluded until its source is resolved.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else if let selected = day.selected {
-                HStack(spacing: 12) {
-                    if let duration = selected.durationMinutes {
-                        Label("\(duration.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) min", systemImage: "clock")
-                    } else { Label("Duration unknown", systemImage: "clock") }
-                    if let energy = selected.activeEnergyKcal {
-                        Label("\(energy.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) kcal", systemImage: "flame")
-                    } else { Label("Energy unknown", systemImage: "flame") }
-                }
-                .font(.caption).foregroundStyle(.secondary)
-                Text(selected.detail).font(.caption2).foregroundStyle(.tertiary)
-            }
-            let localRecords = nutrition.snapshot.activities.filter { nutrition.dayID(for: $0.recordedAt) == day.dayID }
-            ForEach(localRecords) { entry in activityRecordRow(entry) }
-        }
-        .padding(.vertical, 5)
-    }
-
-    @ViewBuilder private func activityRecordRow(_ entry: ManualActivityEntry) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(verbatim: entry.kind).font(.subheadline)
-                    Text(entry.source == .manual ? "Manual" : "Spreadsheet").font(.caption).foregroundStyle(.secondary)
-                }
-                Text(entry.recordedAt, format: .dateTime.hour().minute()).font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    if let minutes = entry.durationMinutes { Text("\(minutes.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) min") }
-                    else { Text("Duration unknown") }
-                    if let energy = entry.activeEnergy { Text("\(energy.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) kcal") }
-                    else { Text("Active energy unknown") }
-                }.font(.caption2).foregroundStyle(.secondary)
-                if !entry.notes.isEmpty {
-                    Text(verbatim: entry.notes).font(.caption2).foregroundStyle(.tertiary).lineLimit(2)
-                }
-            }
-            Spacer()
-            Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                .accessibilityLabel("Read-only record")
-        }
-        .padding(.leading, 8).padding(.top, 4)
-    }
-
-
-
-    private func activityCandidateValue(_ candidate: ResolvedActivityCandidate) -> String {
-        var values = [String]()
-        if let minutes = candidate.durationMinutes { values.append("\(minutes.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) min") }
-        if let energy = candidate.activeEnergyKcal { values.append("\(energy.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) kcal") }
-        return values.isEmpty ? "No measured totals" : values.joined(separator: " · ")
-    }
-
-    private func weightSourceName(for id: String) -> String {
-        guard let reference = weightReferences[id] else { return "Imported" }
-        return switch reference {
-        case let .local(value): value.source == .appleHealth ? "Apple Health" : value.source == .manual ? "Manual" : "Spreadsheet"
-        case let .health(value): value.sourceName
-        }
-    }
-
-    private func weightID(_ entry: ManualWeightEntry) -> String { "\(entry.source.rawValue)-\(entry.id.uuidString)" }
-    private func healthWeightID(_ record: HealthSampleRecord) -> String { "health-\(record.id.uuidString)" }
-    private func healthSourceKey(_ record: HealthSampleRecord) -> String {
-        let sourceID = record.sourceBundleIdentifier.isEmpty ? record.sourceName : record.sourceBundleIdentifier
-        return "health:\(sourceID)"
-    }
-
-    private func isValid(_ value: ManualActivityEntry) -> Bool {
-        (value.durationMinutes.map { $0.isFinite && $0 >= 0 } ?? true)
-            && (value.activeEnergy.map { $0.isFinite && $0 >= 0 } ?? true)
     }
 
 }

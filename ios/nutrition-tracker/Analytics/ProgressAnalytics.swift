@@ -124,10 +124,17 @@ struct WeeklyReviewSummary: Equatable {
     let proteinGrams: Double?
     let proteinCoverageDays: Int
     let averageProteinGramsPerObservedDay: Double?
+    let averageCarbohydratesGramsPerObservedDay: Double?
+    let averageFatGramsPerObservedDay: Double?
     let weightDayCount: Int
     let firstWeekWeightDayCount: Int
     let secondWeekWeightDayCount: Int
     let meanWeightKg: Double?
+    /// Last minus first observed daily weight within the review window.
+    let totalWeightChangeKg: Double?
+    /// Last minus first 7-day moving mean within the review window, retaining
+    /// preceding history when computing each mean.
+    let movingMeanWeightChangeKg: Double?
     let activity: ActivitySummary
     let unresolvedWeightConflictCount: Int
     let isEligibleForGoalReview: Bool
@@ -264,8 +271,15 @@ struct ProgressAnalytics {
         let incompleteDays = dailyIntakes.filter { !$0.isComplete }.count
         let calories = dailyIntakes.compactMap(\.caloriesKcal).filter(Self.isValidNutrient)
         let protein = dailyIntakes.compactMap(\.proteinGrams).filter(Self.isValidNutrient)
+        let carbohydrates = dailyIntakes.compactMap(\.carbohydratesGrams).filter(Self.isValidNutrient)
+        let fat = dailyIntakes.compactMap(\.fatGrams).filter(Self.isValidNutrient)
 
-        let windowWeights = weights.dailyWeights.filter { dayInRange($0.date) }
+        let windowWeights = weights.dailyWeights.filter { dayInRange($0.date) }.sorted { $0.date < $1.date }
+        let windowMeans = movingAverages(for: weights).filter { dayInRange($0.date) }
+        let totalWeightChange: Double? = windowWeights.count >= 2
+            ? windowWeights.last!.observation.kg - windowWeights.first!.observation.kg : nil
+        let movingMeanWeightChange: Double? = windowMeans.count >= 2
+            ? windowMeans.last!.averageKg - windowMeans.first!.averageKg : nil
         let firstWeekEnd = calendar.date(byAdding: .day, value: 7, to: startDay) ?? endDay
         let firstWeekCount = windowWeights.filter { $0.date < firstWeekEnd }.count
         let secondWeekCount = windowWeights.count - firstWeekCount
@@ -312,10 +326,14 @@ struct ProgressAnalytics {
             proteinGrams: protein.isEmpty ? nil : protein.reduce(0, +),
             proteinCoverageDays: protein.count,
             averageProteinGramsPerObservedDay: protein.isEmpty ? nil : protein.reduce(0, +) / Double(protein.count),
+            averageCarbohydratesGramsPerObservedDay: carbohydrates.isEmpty ? nil : carbohydrates.reduce(0, +) / Double(carbohydrates.count),
+            averageFatGramsPerObservedDay: fat.isEmpty ? nil : fat.reduce(0, +) / Double(fat.count),
             weightDayCount: windowWeights.count,
             firstWeekWeightDayCount: firstWeekCount,
             secondWeekWeightDayCount: secondWeekCount,
             meanWeightKg: meanWeight,
+            totalWeightChangeKg: totalWeightChange,
+            movingMeanWeightChangeKg: movingMeanWeightChange,
             activity: activity,
             unresolvedWeightConflictCount: conflictsInWindow,
             isEligibleForGoalReview: eligible
