@@ -183,7 +183,7 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
         request_id=uuid5(NAMESPACE_URL,'plugin-body-measurement:'+str(operation_id))
         wire={'operation_id':str(operation_id),'base_revision':base_revision,'measurement':payload}
         request_digest=digest(wire)
-        with store.connect() as db:
+        with store.connect(notify=owner) as db:
             db.execute('BEGIN IMMEDIATE')
             replay=db.execute("SELECT digest,result FROM requests WHERE user_id=? AND id=? AND route='body-measurement'",(owner,str(request_id))).fetchone()
             if replay:
@@ -211,7 +211,7 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
         wire={'operation_id':str(operation_id),'base_revision':base_revision,'record_id':str(record_id),
             'expected_version':expected_version,'changes':patch}
         request_digest=digest(wire)
-        with store.connect() as db:
+        with store.connect(notify=owner) as db:
             db.execute('BEGIN IMMEDIATE')
             replay=db.execute("SELECT digest,result FROM requests WHERE user_id=? AND id=? AND route='update-body-measurement'",(owner,str(request_id))).fetchone()
             if replay:

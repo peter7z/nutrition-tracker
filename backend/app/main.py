@@ -41,6 +41,9 @@ def create_app(settings=None,ai=None):
     provider=ai or ResponsesClient(settings)
     app=FastAPI(title='Bocado Log',version='1.0.0',docs_url='/docs' if settings.environment=='development' else None,redoc_url=None,openapi_url='/openapi.json' if settings.environment=='development' else None)
     app.state.store=store
+    from .diary_push import install_diary_push
+    push = install_diary_push(app, store, settings, identity=lambda request: identity(request))
+    store.on_change = push.deliver
     auth_attempts=defaultdict(deque)
 
     @app.exception_handler(APIError)
@@ -102,7 +105,7 @@ def create_app(settings=None,ai=None):
     @app.get('/healthz')
     def healthz():
         with store.connect() as db: db.execute('SELECT 1').fetchone()
-        return {'status':'ok','schema_version':5}
+        return {'status':'ok','schema_version':6}
 
     @app.post('/v1/auth/signup',status_code=201)
     def signup(body:AuthInput,request:Request):
@@ -137,6 +140,7 @@ def create_app(settings=None,ai=None):
 
     @app.get('/v1/state')
     def get_state(owner=Depends(identity)):
+        push.deliver(owner)
         with store.connect() as db: return state(db,owner)
 
     @app.get('/web',include_in_schema=False)
@@ -243,7 +247,7 @@ def create_app(settings=None,ai=None):
     @app.post('/v1/sync')
     def sync(body:SyncInput,owner=Depends(identity)):
         wire=body.model_dump(mode='json'); rid=str(body.request_id)
-        with store.connect() as db:
+        with store.connect(notify=owner) as db:
             db.execute('BEGIN IMMEDIATE')
             old=replay(db,owner,rid,'sync',wire)
             if old is not None: return old

@@ -53,7 +53,7 @@ def install_weight_routes(app,store,identity,APIError):
 
     @app.post('/v1/health/weight/consent')
     def set_consent(body:WeightConsent,owner=Depends(identity)):
-        with store.connect() as db:
+        with store.connect(notify=owner) as db:
             db.execute('BEGIN IMMEDIATE')
             previous=consent(db,owner)
             version=previous['version']+int(previous['enabled']!=body.enabled or body.delete_data or previous['version']==0)
@@ -68,7 +68,7 @@ def install_weight_routes(app,store,identity,APIError):
     @app.post('/v1/health/weight/sync')
     def upload(body:WeightUpload,owner=Depends(identity)):
         wire=body.model_dump(mode='json');rid=str(body.request_id)
-        with store.connect() as db:
+        with store.connect(notify=owner) as db:
             db.execute('BEGIN IMMEDIATE')
             permission=consent(db,owner)
             if not permission['enabled'] or permission['version']!=body.consent_version: raise APIError('weight_consent_required',403)

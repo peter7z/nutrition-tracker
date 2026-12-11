@@ -36,3 +36,8 @@ starlette==0.46.2
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 uvicorn==0.35.0
+
+# APNs HTTP/2 transport
+h2==4.3.0
+hpack==4.1.0
+hyperframe==6.1.0

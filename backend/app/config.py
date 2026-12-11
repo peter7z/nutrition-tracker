@@ -26,6 +26,11 @@ class Settings:
     apple_key_id: str = os.getenv('APPLE_KEY_ID', '')
     apple_private_key: str = os.getenv('APPLE_PRIVATE_KEY', '')
 
+    apns_team_id: str = os.getenv('APNS_TEAM_ID', '')
+    apns_key_id: str = os.getenv('APNS_KEY_ID', '')
+    apns_private_key: str = os.getenv('APNS_PRIVATE_KEY', '')
+    apns_topic: str = os.getenv('APNS_TOPIC', 'com.pedrozunino.bocado')
+
     def __post_init__(self):
         numeric=(self.input_price,self.output_price,self.daily_budget,self.global_budget,self.timeout)
         if not all(math.isfinite(v) and v>=0 for v in numeric) or not 1<=self.timeout<=120:

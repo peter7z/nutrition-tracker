@@ -1,3 +1,4 @@
+import logging
 import hashlib
 import json
 import pathlib
@@ -29,12 +30,13 @@ from contextlib import contextmanager
 
 class Store:
     def __init__(self, path):
+        self.on_change = None
         self.path = path
         self.postgres = path.startswith(('postgres://', 'postgresql://'))
         if self.postgres:
             with self.connect() as db:
                 db.execute('CREATE TABLE IF NOT EXISTS migrations(version INTEGER PRIMARY KEY)')
-                for version, name in ((1, '001_initial.sql'), (2, '002_global_spend.sql'), (3, '003_plugin_oauth.sql'), (4, '004_apple_identity.sql'), (5, '005_health_weights.sql')):
+                for version, name in ((1, '001_initial.sql'), (2, '002_global_spend.sql'), (3, '003_plugin_oauth.sql'), (4, '004_apple_identity.sql'), (5, '005_health_weights.sql'), (6, '006_diary_push.sql')):
                     if not db.execute('SELECT 1 FROM migrations WHERE version=?', (version,)).fetchone():
                         script = (pathlib.Path(__file__).parent.parent / 'migrations/postgres' / name).read_text()
                         db.connection.execute(script)
@@ -58,10 +60,33 @@ class Store:
             if not db.execute('SELECT 1 FROM migrations WHERE version=5').fetchone():
                 db.executescript((pathlib.Path(__file__).parent.parent / 'migrations/005_health_weights.sql').read_text())
                 db.execute('INSERT INTO migrations VALUES(5)')
+            if not db.execute('SELECT 1 FROM migrations WHERE version=6').fetchone():
+                db.executescript((pathlib.Path(__file__).parent.parent / 'migrations/006_diary_push.sql').read_text())
+                db.execute('INSERT INTO migrations VALUES(6)')
         os.chmod(path,0o600)
 
     @contextmanager
-    def connect(self):
+    def connect(self, notify=None):
+        changed = False
+        with self._transaction() as db:
+            before = db.execute('SELECT revision FROM users WHERE id=?', (notify,)).fetchone() if notify else None
+            yield db
+            after = db.execute('SELECT revision FROM users WHERE id=?', (notify,)).fetchone() if before else None
+            if before and after and after['revision'] > before['revision']:
+                # Enqueue in the same transaction as the data. Never notify for a
+                # rollback, an idempotent replay, or an unchanged revision.
+                db.execute('INSERT INTO push_outbox(user_id,revision) VALUES(?,?) '
+                    'ON CONFLICT(user_id) DO UPDATE SET revision=excluded.revision', (notify, after['revision']))
+                changed = True
+        if changed and self.on_change:
+            try: self.on_change(notify)
+            except Exception:
+                # A push failure must never turn a committed food log into an
+                # apparent failure. The pending revision remains for retry.
+                logging.getLogger('nutrition.push').warning('Push delivery deferred after committed change')
+
+    @contextmanager
+    def _transaction(self):
         if self.postgres:
             with psycopg.connect(self.path, row_factory=record_row, connect_timeout=10) as connection:
                 # Preserve SQLite's serialized write semantics for revisions, idempotency

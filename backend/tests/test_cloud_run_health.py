@@ -10,5 +10,5 @@ def test_cloud_run_health_alias_checks_db_and_preserves_render_path(tmp_path):
         for path in ("/health", "/healthz"):
             response = client.get(path)
             assert response.status_code == 200
-            assert response.json() == {"status": "ok", "schema_version": 5}
+            assert response.json() == {"status": "ok", "schema_version": 6}
         assert client.get("/v1/state").status_code == 400
