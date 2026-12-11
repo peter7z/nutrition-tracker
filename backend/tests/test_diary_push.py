@@ -159,3 +159,15 @@ def test_mcp_food_write_uses_same_committed_push_path(context):
     assert sent == [session['user_id']]
     assert tool(client, token['access_token'], 'record_food', args)['structuredContent']['saved'] is True
     assert sent == [session['user_id']]
+
+
+def test_postgres_push_tables_are_private_to_backend(context):
+    _, app, _, _ = context
+    if not app.state.store.postgres:
+        pytest.skip('PostgreSQL RLS only')
+    with app.state.store.connect() as db:
+        rows = list(db.execute("SELECT c.relname,c.relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname='public' AND c.relname IN ('push_devices','push_outbox')"))
+        assert len(rows) == 2 and all(row['relrowsecurity'] for row in rows)
+        assert db.execute("SELECT COUNT(*) AS n FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a "
+            "WHERE c.relname IN ('push_devices','push_outbox') AND a.grantee=0").fetchone()['n'] == 0
