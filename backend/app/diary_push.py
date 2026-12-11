@@ -3,6 +3,7 @@ import hashlib
 import logging
 import time
 from datetime import datetime, timezone
+import secrets
 from typing import Literal
 import httpx
 import jwt
@@ -38,6 +39,32 @@ class DiaryPush:
     def enabled(self):
         return all((self.settings.apns_team_id, self.settings.apns_key_id, self.settings.apns_private_key))
 
+    def register(self, owner, session_hash, body, kind):
+        with self.store.connect() as db:
+            # Recheck under the write transaction; logout must not leave a usable registration.
+            session = db.execute('SELECT 1 FROM sessions WHERE hash=? AND user_id=? AND expires_at>?',
+                (session_hash, owner, stamp())).fetchone()
+            if not session: raise HTTPException(status_code=401, detail='invalid_session')
+            db.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash IN '
+                '(SELECT hash FROM sessions WHERE expires_at<=?)', (owner, stamp()))
+            db.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash=? AND environment=? AND kind=? AND token<>?',
+                (owner, session_hash, body.environment, kind, body.token))
+            existing = db.execute('SELECT user_id,session_hash FROM push_devices WHERE environment=? AND token=? AND kind=?',
+                (body.environment, body.token, kind)).fetchone()
+            count = db.execute('SELECT COUNT(*) AS count FROM push_devices WHERE user_id=? AND kind=?', (owner, kind)).fetchone()['count']
+            if count >= 5 and (not existing or existing['user_id'] != owner):
+                raise HTTPException(status_code=409, detail='push_device_limit')
+            if existing and existing['user_id'] == owner and existing['session_hash'] == session_hash:
+                db.execute('UPDATE push_devices SET updated_at=? WHERE environment=? AND token=? AND kind=?',
+                    (stamp(), body.environment, body.token, kind))
+            else:
+                # A token identifies one installation. Account switching atomically
+                # transfers the registration; revoking the old session cannot remove it.
+                db.execute('INSERT INTO push_devices(environment,token,user_id,session_hash,updated_at,kind) VALUES(?,?,?,?,?,?) '
+                    'ON CONFLICT(environment,token,kind) DO UPDATE SET user_id=excluded.user_id,session_hash=excluded.session_hash,'
+                    'last_revision=-1,updated_at=excluded.updated_at,kind=excluded.kind',
+                    (body.environment, body.token, owner, session_hash, stamp(), kind))
+
     def provider_token(self):
         now = int(time.time())
         if self._jwt is None or now - self._jwt_time >= 20 * 60:
@@ -49,13 +76,17 @@ class DiaryPush:
 
     def send(self, client, device):
         host = 'api.sandbox.push.apple.com' if device['environment'] == 'sandbox' else 'api.push.apple.com'
+        widgets = device.get('kind') == 'widgets'
         response = client.post(f"https://{host}/3/device/{device['token']}",
             headers={'authorization': 'bearer ' + self.provider_token(),
-                'apns-topic': self.settings.apns_topic, 'apns-push-type': 'background',
-                'apns-priority': '5', 'apns-collapse-id': 'diary-changed',
+                'apns-topic': self.settings.apns_topic + ('.push-type.widgets' if widgets else ''),
+                'apns-push-type': 'widgets' if widgets else 'background',
+                'apns-priority': '10' if widgets else '5',
+                'apns-collapse-id': 'widget-diary-changed' if widgets else 'diary-changed',
                 'apns-expiration': str(int(time.time()) + 3600)},
-            # Never include food, calories, account IDs or credentials in APNs payloads.
-            json={'aps': {'content-available': 1}, 'bocado': {'event': 'diary-changed'}})
+            # Only an invalidation; nutrition and credentials stay out of APNs.
+            json={'aps': {'content-changed': True}} if widgets else
+                {'aps': {'content-available': 1}, 'bocado': {'event': 'diary-changed'}})
         if response.status_code == 200: return 'sent'
         try: reason = response.json().get('reason', '')
         except (ValueError, AttributeError): reason = ''
@@ -97,12 +128,12 @@ class DiaryPush:
                     if result == 'retry': continue
                     with self.store.connect() as db:
                         # Ownership or session may have changed while APNs was in flight.
-                        match = (device['environment'], device['token'], owner, device['session_hash'])
+                        match = (device['environment'], device['token'], owner, device['session_hash'], device['kind'])
                         if result == 'invalid':
-                            db.execute('DELETE FROM push_devices WHERE environment=? AND token=? AND user_id=? AND session_hash=?', match)
+                            db.execute('DELETE FROM push_devices WHERE environment=? AND token=? AND user_id=? AND session_hash=? AND kind=?', match)
                         else:
                             db.execute('UPDATE push_devices SET last_revision=CASE WHEN last_revision<? THEN ? ELSE last_revision END '
-                                'WHERE environment=? AND token=? AND user_id=? AND session_hash=?', (revision, revision, *match))
+                                'WHERE environment=? AND token=? AND user_id=? AND session_hash=? AND kind=?', (revision, revision, *match))
         finally:
             with self.store.connect() as db:
                 waiting = db.execute('SELECT 1 FROM push_devices d JOIN sessions s ON s.hash=d.session_hash '
@@ -122,33 +153,57 @@ def install_diary_push(app, store, settings, identity):
     def authenticated(request: Request):
         return identity(request)
 
+    def widget_identity(request: Request):
+        bearer = request.headers.get('authorization', '')
+        if not bearer.startswith('Bearer ') or len(bearer) > 1000:
+            raise HTTPException(status_code=401, detail='widget_authentication_required')
+        hashed = hashlib.sha256(bearer[7:].encode()).hexdigest()
+        with store.connect() as db:
+            row = db.execute('SELECT w.hash,w.user_id,w.session_hash FROM widget_credentials w '
+                'JOIN sessions s ON s.hash=w.session_hash AND s.user_id=w.user_id '
+                'WHERE w.hash=? AND w.expires_at>? AND s.expires_at>?', (hashed, stamp(), stamp())).fetchone()
+        if not row: raise HTTPException(status_code=401, detail='invalid_widget_session')
+        return dict(row)
+
+    @app.post('/v1/widget/session')
+    def widget_session(request: Request, owner=Depends(authenticated)):
+        session_hash = hashlib.sha256(request.headers['authorization'][7:].encode()).hexdigest()
+        token = secrets.token_urlsafe(48)
+        with store.connect() as db:
+            session = db.execute('SELECT expires_at FROM sessions WHERE hash=? AND user_id=? AND expires_at>?',
+                (session_hash, owner, stamp())).fetchone()
+            if not session: raise HTTPException(status_code=401, detail='invalid_session')
+            db.execute('DELETE FROM widget_credentials WHERE session_hash=?', (session_hash,))
+            db.execute('INSERT INTO widget_credentials(hash,user_id,session_hash,expires_at) VALUES(?,?,?,?)',
+                (hashlib.sha256(token.encode()).hexdigest(), owner, session_hash, session['expires_at']))
+        return {'token': token, 'user_id': owner, 'expires_at': session['expires_at']}
+
+    @app.put('/v1/widget/push')
+    def register_widget(body: PushDeviceInput, owner=Depends(widget_identity)):
+        push.register(owner['user_id'], owner['session_hash'], body, kind='widgets')
+        push.deliver(owner['user_id'])
+        return {'registered': True, 'push_enabled': push.enabled}
+
+    @app.delete('/v1/widget/push')
+    def unregister_widget(body: PushDeviceInput, owner=Depends(widget_identity)):
+        with store.connect() as db:
+            db.execute('DELETE FROM push_devices WHERE environment=? AND token=? AND user_id=? AND session_hash=? AND kind=?',
+                (body.environment, body.token, owner['user_id'], owner['session_hash'], 'widgets'))
+        return {'ok': True}
+
+    @app.get('/v1/widget/today')
+    def widget_today(owner=Depends(widget_identity)):
+        from .widget_day import widget_day
+        with store.connect() as db:
+            result = widget_day(db, owner['user_id'])
+            db.execute('UPDATE widget_credentials SET last_fetch_at=?,last_revision=? WHERE hash=?',
+                (stamp(), result['snapshot']['serverRevision'], owner['hash']))
+        return result
+
     @app.put('/v1/push/device')
     def register(body: PushDeviceInput, request: Request, owner=Depends(authenticated)):
         session_hash = hashlib.sha256(request.headers['authorization'][7:].encode()).hexdigest()
-        with store.connect() as db:
-            # Recheck under the write transaction; logout must not leave a usable registration.
-            session = db.execute('SELECT 1 FROM sessions WHERE hash=? AND user_id=? AND expires_at>?',
-                (session_hash, owner, stamp())).fetchone()
-            if not session: raise HTTPException(status_code=401, detail='invalid_session')
-            db.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash IN '
-                '(SELECT hash FROM sessions WHERE expires_at<=?)', (owner, stamp()))
-            db.execute('DELETE FROM push_devices WHERE user_id=? AND session_hash=? AND environment=? AND token<>?',
-                (owner, session_hash, body.environment, body.token))
-            existing = db.execute('SELECT user_id,session_hash FROM push_devices WHERE environment=? AND token=?',
-                (body.environment, body.token)).fetchone()
-            count = db.execute('SELECT COUNT(*) AS count FROM push_devices WHERE user_id=?', (owner,)).fetchone()['count']
-            if count >= 5 and (not existing or existing['user_id'] != owner):
-                raise HTTPException(status_code=409, detail='push_device_limit')
-            if existing and existing['user_id'] == owner and existing['session_hash'] == session_hash:
-                db.execute('UPDATE push_devices SET updated_at=? WHERE environment=? AND token=?',
-                    (stamp(), body.environment, body.token))
-            else:
-                # A token identifies one installation. Account switching atomically
-                # transfers the registration; revoking the old session cannot remove it.
-                db.execute('INSERT INTO push_devices(environment,token,user_id,session_hash,updated_at) VALUES(?,?,?,?,?) '
-                    'ON CONFLICT(environment,token) DO UPDATE SET user_id=excluded.user_id,session_hash=excluded.session_hash,'
-                    'last_revision=-1,updated_at=excluded.updated_at',
-                    (body.environment, body.token, owner, session_hash, stamp()))
+        push.register(owner, session_hash, body, kind="app")
         push.deliver(owner)
         return {'registered': True, 'push_enabled': push.enabled}
 
@@ -156,8 +211,8 @@ def install_diary_push(app, store, settings, identity):
     def unregister(body: PushDeviceInput, request: Request, owner=Depends(authenticated)):
         session_hash = hashlib.sha256(request.headers['authorization'][7:].encode()).hexdigest()
         with store.connect() as db:
-            db.execute('DELETE FROM push_devices WHERE environment=? AND token=? AND user_id=? AND session_hash=?',
-                (body.environment, body.token, owner, session_hash))
+            db.execute('DELETE FROM push_devices WHERE environment=? AND token=? AND user_id=? AND session_hash=? AND kind=?',
+                (body.environment, body.token, owner, session_hash, "app"))
         return {'ok': True}
 
     return push

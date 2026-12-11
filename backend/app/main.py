@@ -105,7 +105,7 @@ def create_app(settings=None,ai=None):
     @app.get('/healthz')
     def healthz():
         with store.connect() as db: db.execute('SELECT 1').fetchone()
-        return {'status':'ok','schema_version':6}
+        return {'status':'ok','schema_version':7}
 
     @app.post('/v1/auth/signup',status_code=201)
     def signup(body:AuthInput,request:Request):
