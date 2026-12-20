@@ -1,20 +1,18 @@
 """Minimal, current-day, read-only response for the independently refreshing widget."""
-import json
 from datetime import datetime, timezone, timedelta
-from zoneinfo import ZoneInfo
-from .nutrition import context_for
+from .nutrition import DayContexts, account_profile, profile_zone
 
 
 def widget_day(db, owner, now=None):
     now = now or datetime.now(timezone.utc)
-    profile = db.execute("SELECT payload FROM records WHERE user_id=? AND kind='profile' AND deleted=0", (owner,)).fetchone()
-    profile = json.loads(profile['payload']) if profile else {}
-    try: zone = ZoneInfo(profile.get('timeZoneIdentifier', 'America/Montevideo'))
-    except (ValueError, KeyError): zone = ZoneInfo('America/Montevideo')
+    profile = account_profile(db, owner)
+    zone = profile_zone(profile)
     start = now.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
     day = start.date().isoformat()
-    context, records = context_for(db, owner, day)
+    contexts = DayContexts(db, owner, start.date(), profile=profile, include_weights=False)
+    context = contexts.for_day(day)
+    records = contexts.records
     summaries = next((r['payload'].get('summaries', []) for r in records
         if r['kind'] == 'day' and r['payload'].get('id') == day), [])
     goals = context['goals']

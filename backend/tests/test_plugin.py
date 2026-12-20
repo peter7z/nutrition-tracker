@@ -478,3 +478,63 @@ def test_mcp_reads_only_connected_accounts_uploaded_health_weight(client):
     assert tool(client,other['access_token'],'get_day',{'day':'2026-10-12'})['structuredContent']['weights']==[]
     progress=tool(client,first['access_token'],'get_progress',{'start_day':'2026-10-12','end_day':'2026-10-12'})['structuredContent']
     assert progress['days'][0]['weights']==day['weights']
+
+
+def test_progress_loads_one_date_window_and_keeps_legacy_entry_dates(client, monkeypatch, caplog):
+    from app import nutrition
+
+    tokens, _, _ = connect(client)
+    token = tokens['access_token']
+    headers = {'Authorization': 'Bearer ' + client.post('/v1/auth/login', json={
+        'email': 'plugin@example.com', 'password': 'synthetic plugin password',
+    }).json()['token']}
+    profile = {'timeZoneIdentifier': 'Pacific/Kiritimati', 'preferences': ''}
+    base_draft = {
+        'name': 'Banana', 'mealName': 'Lunch', 'amount': 100, 'unit': 'gram',
+        'preparation': 'raw', 'nutrition': {'energy': 89}, 'basis': 'per100Grams',
+        'source': 'manual',
+    }
+    # With a +14 account offset, this -12 timestamp is two calendar days earlier.
+    from datetime import datetime
+    drafts = [dict(base_draft, consumedAt=value) for value in (
+        '2026-10-08T23:00:00-12:00',
+        int(datetime.fromisoformat('2026-10-10T11:00:00+00:00').timestamp()),
+        '2026-09-01T12:00:00+00:00',
+    )]
+    drafts[1]['notes'] = 'legacy note with a NUL: \0'
+    operations = [
+        {'id': str(uuid.uuid4()), 'operation_id': str(uuid.uuid4()), 'kind': kind,
+         'action': 'upsert', 'expected_version': 0, 'payload': payload}
+        for kind, payload in [('profile', profile), *(('entry', d) for d in drafts)]
+    ]
+    saved = client.post('/v1/sync', headers=headers, json={
+        'request_id': str(uuid.uuid4()), 'base_revision': 0, 'operations': operations,
+    })
+    assert saved.status_code == 200, saved.text
+
+    windows = []
+    load = nutrition.record_window
+
+    def tracked_window(db, owner, start, end, **options):
+        rows = load(db, owner, start, end, **options)
+        windows.append((start.isoformat(), end.isoformat(), rows))
+        return rows
+
+    monkeypatch.setattr(nutrition, 'record_window', tracked_window)
+    with caplog.at_level('INFO', logger='uvicorn.error'):
+        result = tool(client, token, 'get_progress', {
+            'start_day': '2026-10-10', 'end_day': '2026-10-23',
+        })['structuredContent']
+
+    assert [(start, end) for start, end, _ in windows] == [('2026-10-10', '2026-10-23')]
+    assert all(row['id'] != operations[-1]['id'] for row in windows[0][2])
+    assert [row['entry_count'] for row in result['days']] == [1, 1] + [0] * 12
+    assert [row['totals']['energy'] for row in result['days'][:2]] == [89, 89]
+    if client.app.state.store.postgres:
+        logged = [json.loads(message.removeprefix('db_usage ')) for message in caplog.messages
+                  if message.startswith('db_usage ')]
+        assert len(logged) == 1
+        assert logged[0]['mcp_tool'] == 'get_progress'
+        assert logged[0]['route'] == '/mcp'
+        assert logged[0]['result_bytes'] > 0
+        assert logged[0]['queries'] < 14

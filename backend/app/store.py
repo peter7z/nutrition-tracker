@@ -6,6 +6,7 @@ import os
 import sqlite3
 import psycopg
 from psycopg.rows import dict_row
+from .db_metrics import active_db_metrics
 
 INTEGRITY_ERRORS = (sqlite3.IntegrityError, psycopg.IntegrityError)
 
@@ -23,8 +24,14 @@ class PostgresConnection:
 
     def execute(self, query, parameters=()):
         if query == "BEGIN IMMEDIATE":
-            return self.connection.execute("SELECT 1")
-        return self.connection.execute(query.replace("?", "%s").replace("MAX(0,amount-", "GREATEST(0,amount-"), parameters)
+            query = "SELECT 1"
+        metrics = active_db_metrics.get()
+        if metrics is not None:
+            metrics.queries += 1
+        cursor = self.connection.execute(query.replace("?", "%s").replace("MAX(0,amount-", "GREATEST(0,amount-"), parameters)
+        if metrics is not None and cursor.pgresult is not None:
+            metrics.add_result(cursor.pgresult)
+        return cursor
 
 from contextlib import contextmanager
 
@@ -94,8 +101,12 @@ class Store:
             with psycopg.connect(self.path, row_factory=record_row, connect_timeout=10) as connection:
                 # Preserve SQLite's serialized write semantics for revisions, idempotency
                 # and global budget reservations. Released on commit or rollback.
-                connection.execute('SELECT pg_advisory_xact_lock(727410001)')
-                yield PostgresConnection(connection)
+                metrics = active_db_metrics.get()
+                if metrics is not None:
+                    metrics.transactions += 1
+                db = PostgresConnection(connection)
+                db.execute('SELECT pg_advisory_xact_lock(727410001)')
+                yield db
             return
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
@@ -116,10 +127,10 @@ def canonical(value):
 def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
-def state(db, owner):
+def state(db, owner, *, include_messages=True):
     revision = db.execute('SELECT revision FROM users WHERE id=?', (owner,)).fetchone()['revision']
     records=[]
-    for row in db.execute('SELECT * FROM records WHERE user_id=? AND deleted=0 ORDER BY id',(owner,)):
+    for row in db.execute('SELECT id,kind,version,payload FROM records WHERE user_id=? AND deleted=0 ORDER BY id',(owner,)):
         payload=json.loads(row['payload'])
         if row['kind']=='day':
             payload.pop('isClosed',None); payload.pop('status',None)
@@ -128,5 +139,8 @@ def state(db, owner):
         records.append(dict(id=row['id'],kind=row['kind'],version=row['version'],payload=payload))
     from .health_weights import weight_records
     records.extend(weight_records(db,owner))
-    messages = [dict(id=r['id'],request_id=r['request_id'],role=r['role'],content=r['content'],day=r['day'],created_at=r['created_at'],proposals=json.loads(r['proposals'])) for r in db.execute('SELECT * FROM messages WHERE user_id=? ORDER BY created_at,id',(owner,))]
-    return dict(revision=revision, records=records, messages=messages)
+    result = dict(revision=revision, records=records)
+    if not include_messages:
+        return result
+    result['messages'] = [dict(id=r['id'],request_id=r['request_id'],role=r['role'],content=r['content'],day=r['day'],created_at=r['created_at'],proposals=json.loads(r['proposals'])) for r in db.execute('SELECT * FROM messages WHERE user_id=? ORDER BY created_at,id',(owner,))]
+    return result

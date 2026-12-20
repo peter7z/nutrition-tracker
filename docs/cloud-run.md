@@ -327,3 +327,23 @@ Supabase. El script `deploy/cloud-run.sh` pasó `bash -n`; las 17 pruebas iOS
 `AccountSessionTests` del cambio de URL ya habían pasado en Simulator.
 El despliegue oficial etiqueta el servicio y la imagen con el SHA de `main`;
 consultar esa etiqueta y `latestReadyRevision` para conocer la versión activa.
+
+### Tráfico de Postgres por request
+
+El backend emite un evento `db_usage` por request que llega a Postgres. En
+Cloud Logging se puede filtrar por:
+
+```
+resource.type="cloud_run_revision"
+textPayload:"db_usage "
+```
+
+El evento incluye la ruta (o la herramienta MCP), el estado HTTP y los
+contadores `transactions`, `queries`, `result_rows` y `result_bytes`.
+Para encontrar las operaciones más costosas, sumar `result_bytes` y contar
+eventos por ruta y herramienta en el mismo intervalo. La medición cuenta los
+campos y el framing de las filas devueltas por Postgres. El total facturado
+también puede incluir metadatos del protocolo, tráfico de conexión y tráfico
+de otros servicios. Comparar la tendencia con **Shared Pooler Egress** en
+Usage de Supabase. Los eventos quedan en los logs del servicio y no incluyen
+SQL, parámetros, credenciales ni contenido devuelto.

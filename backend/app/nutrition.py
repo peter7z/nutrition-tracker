@@ -1,9 +1,11 @@
 import json
 import math
 from uuid import UUID
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from collections import defaultdict
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
+from .store import PostgresConnection
 from .models import EntryDraft,Product,Recipe,Profile,Weight,Activity,Historical,Resolution
 
 MICRONUTRIENTS=(
@@ -70,20 +72,123 @@ def validate_payload(kind,payload,identifier):
             if n is not None and (isinstance(n,bool) or not isinstance(n,(int,float)) or not 0<n<=100000): raise ValueError('invalid goal')
     return None
 
-def context_for(db,owner,day):
-    rows=list(db.execute('SELECT * FROM records WHERE user_id=? AND deleted=0',(owner,)))
-    records=[dict(id=r['id'],kind=r['kind'],version=r['version'],payload=json.loads(r['payload'])) for r in rows]
-    profile=next((r['payload'] for r in records if r['kind']=='profile'),{})
-    try: zone=ZoneInfo(profile.get('timeZoneIdentifier','America/Montevideo'))
-    except Exception: zone=ZoneInfo('America/Montevideo')
-    entries=[]
-    for r in records:
-        if r['kind']!='entry': continue
-        draft=EntryDraft.model_validate(r['payload'].get('draft',r['payload']))
-        if draft.consumedAt.astimezone(zone).date().isoformat()==day:
-            provider_draft=draft.model_dump(mode='json',exclude={'productID','productVersion','recipeID','recipeVersion'})
-            entries.append(dict(id=r['id'],version=r['payload'].get('version',r['version']),draft=provider_draft))
-    entries.sort(key=lambda entry:(datetime.fromisoformat(entry['draft']['consumedAt'].replace('Z','+00:00')).timestamp(),entry['id']))
+def account_profile(db, owner):
+    row = db.execute(
+        "SELECT payload FROM records WHERE user_id=? AND kind='profile' AND deleted=0 ORDER BY id LIMIT 1",
+        (owner,),
+    ).fetchone()
+    return json.loads(row['payload']) if row else {}
+
+
+def profile_zone(profile):
+    try:
+        return ZoneInfo(profile.get('timeZoneIdentifier', 'America/Montevideo'))
+    except (KeyError, TypeError, ValueError):
+        return ZoneInfo('America/Montevideo')
+
+
+def json_for_filter(db):
+    if isinstance(db, PostgresConnection):
+        # Payloads are stored as text. PostgreSQL JSONB rejects some JSON
+        # escapes (e.g. a NUL in notes), so let Python filter those rows.
+        return """(CASE WHEN strpos(payload, chr(92)||'u')=0
+                         OR pg_input_is_valid(payload,'jsonb')
+                    THEN CAST(payload AS JSONB) END)"""
+    return 'payload'
+
+
+def date_candidates(expression, start, end, *, timestamp=False):
+    # A stored offset and the account's offset can differ by almost two days.
+    # Python applies the exact account-local date after this coarse filter.
+    if timestamp:
+        start -= timedelta(days=min(2, start.toordinal() - date.min.toordinal()))
+        end += timedelta(days=min(2, date.max.toordinal() - end.toordinal()))
+    prefix = f"SUBSTR({expression},1,10)"
+    predicate = f"({prefix} BETWEEN ? AND ? OR {expression} IS NULL)"
+    if timestamp:
+        # Legacy entry payloads may contain numeric epoch timestamps.
+        predicate = f"({predicate} OR COALESCE({prefix},'') NOT LIKE '____-__-__')"
+    return predicate, (start.isoformat(), end.isoformat())
+
+
+def record_window(db, owner, start, end, *, include_deleted_entries=False):
+    payload = json_for_filter(db)
+    entry_time = f"COALESCE(({payload}->'draft')->>'consumedAt',{payload}->>'consumedAt')"
+    timestamps, timestamp_args = date_candidates(
+        f"CASE WHEN kind='entry' THEN {entry_time} ELSE {payload}->>'recordedAt' END",
+        start, end, timestamp=True,
+    )
+    day_key = f"COALESCE({payload}->>'date',{payload}->>'day',{payload}->>'id')"
+    days, day_args = date_candidates(
+        f"CASE WHEN kind='day' THEN {day_key} ELSE {payload}->>'dayID' END", start, end,
+    )
+    legacy_day_ids = f"SUBSTR({payload}->>'id',1,10) BETWEEN ? AND ?"
+    active = "(deleted=0 OR kind='entry')" if include_deleted_entries else "deleted=0"
+    return [
+        dict(id=row['id'], kind=row['kind'], version=row['version'],
+             deleted=row['deleted'], payload=json.loads(row['payload']))
+        for row in db.execute(
+            f"""SELECT id,kind,version,deleted,payload FROM records
+                WHERE user_id=? AND {active} AND (
+                    kind='goal'
+                    OR (kind IN ('entry','weight','activity') AND {timestamps})
+                    OR (kind IN ('day','historical','resolution') AND {days})
+                    OR (kind='day' AND {legacy_day_ids})
+                )""",
+            (owner, *timestamp_args, *day_args, *day_args),
+        )
+    ]
+
+
+def has_other_entry(db, owner, entry_id, day, zone):
+    payload = json_for_filter(db)
+    entry_time = f"COALESCE(({payload}->'draft')->>'consumedAt',{payload}->>'consumedAt')"
+    target = date.fromisoformat(day)
+    candidates, args = date_candidates(entry_time, target, target, timestamp=True)
+    rows = db.execute(
+        f"""SELECT payload FROM records WHERE user_id=? AND kind='entry' AND deleted=0
+            AND id<>? AND {candidates}""", (owner, entry_id, *args),
+    )
+    for row in rows:
+        payload = json.loads(row['payload'])
+        draft = EntryDraft.model_validate(payload.get('draft', payload))
+        if draft.consumedAt.astimezone(zone).date() == target:
+            return True
+    return False
+
+
+class DayContexts:
+    def __init__(self, db, owner, start, end=None, *, profile=None, include_deleted_entries=False, include_weights=True):
+        from .health_weights import weight_records
+
+        end = start if end is None else end
+        self.profile = account_profile(db, owner) if profile is None else profile
+        self.zone = profile_zone(self.profile)
+        self.records = record_window(db, owner, start, end, include_deleted_entries=include_deleted_entries)
+        self.entries = defaultdict(list)
+        for record in self.records:
+            if record['kind'] == 'entry' and not record['deleted']:
+                payload = record['payload']
+                draft = EntryDraft.model_validate(payload.get('draft', payload))
+                self.entries[draft.consumedAt.astimezone(self.zone).date().isoformat()].append((record, draft))
+        self.health_weights = weight_records(db, owner, start, end) if include_weights else []
+
+    def for_day(self, day):
+        return day_context(self.records, self.entries.get(day, ()), self.health_weights, self.profile, self.zone, day)
+
+
+def context_for(db, owner, day):
+    contexts = DayContexts(db, owner, date.fromisoformat(day))
+    return contexts.for_day(day), contexts.records
+
+
+def day_context(records, drafts, health_weights, profile, zone, day):
+    drafts = sorted(drafts, key=lambda item: (item[1].consumedAt.timestamp(), item[0]['id']))
+    entries = [
+        dict(id=r['id'], version=r['payload'].get('version', r['version']),
+             draft=draft.model_dump(mode='json', exclude={'productID','productVersion','recipeID','recipeVersion'}))
+        for r, draft in drafts
+    ]
     totals={key:None for key in NUTRIENTS}
     known_totals={key:None for key in NUTRIENTS}
     nutrient_coverage={key:{'knownCount':0,'missingCount':0} for key in NUTRIENTS}
@@ -91,8 +196,7 @@ def context_for(db,owner,day):
         for key in NUTRIENTS:
             known_values=[]
             missing_count=0
-            for entry in entries:
-                d=EntryDraft.model_validate(entry['draft'])
+            for _, d in drafts:
                 n=getattr(d.nutrition,key)
                 if n is None:
                     missing_count+=1
@@ -124,7 +228,6 @@ def context_for(db,owner,day):
     def same_day(payload):
         return datetime.fromisoformat(payload['recordedAt'].replace('Z','+00:00')).astimezone(zone).date().isoformat()==day
     weights=[{'id':r['id'],'recorded_at':r['payload']['recordedAt'],'kilograms':r['payload']['kilograms']} for r in records if r['kind']=='weight' and same_day(r['payload'])]
-    from .health_weights import weight_records
-    weights.extend({'id':r['id'],'recorded_at':r['payload']['recordedAt'],'kilograms':r['payload']['kilograms'],'source':'appleHealth'} for r in weight_records(db,owner) if same_day(r['payload']))
+    weights.extend({'id':r['id'],'recorded_at':r['payload']['recordedAt'],'kilograms':r['payload']['kilograms'],'source':'appleHealth'} for r in health_weights if same_day(r['payload']))
     activities=[{'id':r['id'],'recorded_at':r['payload']['recordedAt'],'kind':r['payload']['kind'],'duration_minutes':r['payload'].get('durationMinutes'),'active_kcal':r['payload'].get('activeEnergy')} for r in records if r['kind']=='activity' and same_day(r['payload'])]
-    return dict(weights=weights[-10:],activities=activities[-10:],intake_selection=selection or ('historical' if historical and not entries else 'manual'),needs_reconciliation=needs_reconciliation,historical_summary=historical[0] if len(historical)==1 else None,day=day,time_zone=zone.key,entries=entries[-50:],totals=totals,known_totals=known_totals,nutrient_coverage=nutrient_coverage,goals=goals[-1] if goals else None,preferences=profile.get('preferences',{})), records
+    return dict(weights=weights[-10:],activities=activities[-10:],intake_selection=selection or ('historical' if historical and not entries else 'manual'),needs_reconciliation=needs_reconciliation,historical_summary=historical[0] if len(historical)==1 else None,day=day,time_zone=zone.key,entries=entries[-50:],totals=totals,known_totals=known_totals,nutrient_coverage=nutrient_coverage,goals=goals[-1] if goals else None,preferences=profile.get('preferences',{}))

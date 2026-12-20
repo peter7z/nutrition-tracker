@@ -8,7 +8,6 @@ import uuid
 from collections import defaultdict,deque
 from datetime import date,datetime,timedelta,timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
 from fastapi import Depends,FastAPI,File,Request,UploadFile
 from fastapi.responses import FileResponse,JSONResponse,Response
 from fastapi.staticfiles import StaticFiles
@@ -16,9 +15,11 @@ from fastapi.exceptions import RequestValidationError
 from PIL import Image,ImageOps,UnidentifiedImageError
 from pydantic import ValidationError
 from .config import Settings
+from .db_metrics import DatabaseMetricsMiddleware
 from .store import INTEGRITY_ERRORS,Store,canonical,digest,state
 from .models import AuthInput,SyncInput,ChatInput,EntryDraft,FoodBatchInput
-from .nutrition import context_for,validate_payload,NUTRIENTS,NUTRIENT_UNITS
+from .nutrition import (DayContexts, account_profile, context_for, has_other_entry, profile_zone,
+                        validate_payload, NUTRIENTS, NUTRIENT_UNITS)
 from .assistant import ResponsesClient,AIError,guard_output
 from .food_logging import build_food_sync,is_hypothetical
 
@@ -40,6 +41,8 @@ def create_app(settings=None,ai=None):
     store=Store(settings.database)
     provider=ai or ResponsesClient(settings)
     app=FastAPI(title='Bocado Log',version='1.0.0',docs_url='/docs' if settings.environment=='development' else None,redoc_url=None,openapi_url='/openapi.json' if settings.environment=='development' else None)
+    if store.postgres:
+        app.add_middleware(DatabaseMetricsMiddleware)
     app.state.store=store
     from .diary_push import install_diary_push
     push = install_diary_push(app, store, settings, identity=lambda request: identity(request))
@@ -154,12 +157,11 @@ def create_app(settings=None,ai=None):
 
     @app.get('/v1/diary')
     def get_diary(day:date | None=None,owner=Depends(identity)):
-        from zoneinfo import ZoneInfo
         with store.connect() as db:
+            profile = account_profile(db, owner)
             if day is None:
-                profile,_=context_for(db,owner,'1900-01-01')
-                day=now().astimezone(ZoneInfo(profile['time_zone'])).date()
-            context,_=context_for(db,owner,day.isoformat())
+                day = now().astimezone(profile_zone(profile)).date()
+            context = DayContexts(db, owner, day, profile=profile).for_day(day.isoformat())
             for entry in context['entries']:
                 draft=EntryDraft.model_validate(entry['draft'])
                 entry['totals']={key:getattr(draft.nutrition,key)*draft.multiplier() if getattr(draft.nutrition,key) is not None else None for key in NUTRIENTS}
@@ -176,19 +178,24 @@ def create_app(settings=None,ai=None):
             return result
         return None
 
-    def capture_day_snapshot(db,owner,day):
+    def capture_day_snapshot(db,owner,day,*,existing_only=False):
         """Append a correctable snapshot of the selected totals for a past day."""
-        context,_=context_for(db,owner,day)
-        rows=list(db.execute("SELECT * FROM records WHERE user_id=?",(owner,)))
-        profile=next((json.loads(row['payload']) for row in rows if row['kind']=='profile' and not row['deleted']),{})
-        from zoneinfo import ZoneInfo
-        try: zone=ZoneInfo(profile.get('timeZoneIdentifier','America/Montevideo'))
-        except Exception: zone=ZoneInfo('America/Montevideo')
+        contexts = DayContexts(db, owner, date.fromisoformat(day), include_deleted_entries=True, include_weights=False)
+        rows = contexts.records
+        matches = [
+            (row, row['payload']) for row in rows if row['kind'] == 'day'
+            and str(row['payload'].get('date', row['payload'].get('day', row['payload'].get('id', ''))))[:10] == day
+        ]
+        if existing_only and not any(row['kind']=='day' and str(row['payload'].get('id',''))[:10]==day
+                                     and row['payload'].get('summaries') for row in rows):
+            return False
+        context = contexts.for_day(day)
+        zone = contexts.zone
         aggregate={key:{'known':0,'knownCount':0,'missingCount':0} for key in NUTRIENTS}
         entry_versions={}; entry_count=0
         for row in rows:
             if row['kind']!='entry': continue
-            payload=json.loads(row['payload'])
+            payload=row['payload']
             draft=EntryDraft.model_validate(payload.get('draft',payload))
             if draft.consumedAt.astimezone(zone).date().isoformat()!=day: continue
             entry_versions[payload.get('id',row['id'])]=payload.get('version',row['version'])
@@ -200,7 +207,7 @@ def create_app(settings=None,ai=None):
                 else:
                     aggregate[key]['known']+=value*draft.multiplier()
                     aggregate[key]['knownCount']+=1
-        historical=[json.loads(row['payload']) for row in rows if row['kind']=='historical' and not row['deleted'] and json.loads(row['payload']).get('dayID')==day]
+        historical=[row['payload'] for row in rows if row['kind']=='historical' and row['payload'].get('dayID')==day]
         selected=context.get('intake_selection','manual')
         if selected=='health' or context.get('needs_reconciliation'):
             return False
@@ -212,11 +219,6 @@ def create_app(settings=None,ai=None):
             aggregate={key:{'known':0,'knownCount':0,'missingCount':0} for key in NUTRIENTS}
             entry_count=0
         aggregate['entryCount']=entry_count
-        matches=[]
-        for row in db.execute("SELECT * FROM records WHERE user_id=? AND kind='day' AND deleted=0",(owner,)):
-            payload=json.loads(row['payload'])
-            if str(payload.get('date',payload.get('day',payload.get('id',''))))[:10]==day:
-                matches.append((row,payload))
         has_entry_record=bool(entry_versions)
         has_prior_snapshot=bool(matches and matches[0][1].get('summaries'))
         if not entry_count and not historical and not has_entry_record and not has_prior_snapshot:
@@ -254,6 +256,8 @@ def create_app(settings=None,ai=None):
             revision=db.execute('SELECT revision FROM users WHERE id=?',(owner,)).fetchone()['revision']
             if revision!=body.base_revision: raise APIError('revision_conflict',409)
             ack=[]; changed=False; affected_entry_days=set(); first_ingest_days=set()
+            zone = None
+            entry_zone = None
             for op in body.operations:
                 oid=str(op.operation_id); eid=str(op.id); od=digest(op.model_dump(mode='json'))
                 prior=db.execute('SELECT digest FROM operations WHERE user_id=? AND id=?',(owner,oid)).fetchone()
@@ -269,9 +273,9 @@ def create_app(settings=None,ai=None):
                     else: draft=EntryDraft.model_validate(json.loads(existing['payload']).get('draft',json.loads(existing['payload']))) if op.kind=='entry' else None
                 except (ValueError,ValidationError,TypeError): raise APIError('invalid_record',422) from None
                 if op.kind=='entry':
-                    context,_=context_for(db,owner,'1900-01-01')
-                    from zoneinfo import ZoneInfo
-                    zone=ZoneInfo(context['time_zone'])
+                    if zone is None:
+                        zone = profile_zone(account_profile(db, owner))
+                    entry_zone = zone
                     incoming_day=draft.consumedAt.astimezone(zone).date().isoformat()
                     affected=[incoming_day]
                     if existing:
@@ -281,9 +285,8 @@ def create_app(settings=None,ai=None):
                     else: previous_day=None
                     affected_entry_days.update(affected)
                     if op.action=='upsert' and (not existing or existing['deleted'] or previous_day!=incoming_day):
-                        others=list(db.execute("SELECT payload FROM records WHERE user_id=? AND kind='entry' AND deleted=0 AND id<>?",(owner,eid)))
-                        has_existing_day=any(EntryDraft.model_validate(json.loads(row['payload']).get('draft',json.loads(row['payload']))).consumedAt.astimezone(zone).date().isoformat()==incoming_day for row in others)
-                        if not has_existing_day and not (existing and not existing['deleted'] and previous_day==incoming_day): first_ingest_days.add(incoming_day)
+                        if not has_other_entry(db, owner, eid, incoming_day, zone):
+                            first_ingest_days.add(incoming_day)
                 if existing and op.action=='upsert':
                     previous=json.loads(existing['payload'])
                     old_version=previous.get('version'); new_version=op.payload.get('version')
@@ -293,18 +296,19 @@ def create_app(settings=None,ai=None):
                 payload=canonical(outgoing) if op.action=='upsert' else existing['payload']
                 db.execute('INSERT INTO records VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET version=excluded.version,payload=excluded.payload,deleted=excluded.deleted',(owner,eid,op.kind,version+1,payload,int(op.action=='delete')))
                 db.execute('INSERT INTO operations VALUES(?,?,?)',(owner,oid,od)); ack.append(oid); changed=True
+                if op.kind == 'profile':
+                    zone = None
             snapshot_days=set()
             for ingested_day in first_ingest_days:
                 snapshot_days.add((date.fromisoformat(ingested_day)-timedelta(days=1)).isoformat())
-            for affected_day in affected_entry_days:
-                if affected_day<now().astimezone(zone).date().isoformat(): snapshot_days.add(affected_day)
-                if db.execute("SELECT 1 FROM records WHERE user_id=? AND kind='day' AND deleted=0",(owner,)).fetchone():
-                    if any(str(json.loads(row['payload']).get('id',''))[:10]==affected_day and json.loads(row['payload']).get('summaries') for row in db.execute("SELECT payload FROM records WHERE user_id=? AND kind='day' AND deleted=0",(owner,))):
-                        snapshot_days.add(affected_day)
-            for snapshot_day in sorted(snapshot_days):
-                if capture_day_snapshot(db,owner,snapshot_day): changed=True
+            if affected_entry_days:
+                today = now().astimezone(entry_zone).date().isoformat()
+                snapshot_days.update(day for day in affected_entry_days if day < today)
+            for snapshot_day in sorted(snapshot_days | affected_entry_days):
+                if capture_day_snapshot(db,owner,snapshot_day,existing_only=snapshot_day not in snapshot_days):
+                    changed=True
             if changed: db.execute('UPDATE users SET revision=revision+1 WHERE id=?',(owner,))
-            result=state(db,owner); result.pop('messages'); result['acknowledged_operation_ids']=ack
+            result=state(db,owner,include_messages=False); result['acknowledged_operation_ids']=ack
             db.execute('INSERT INTO requests VALUES(?,?,?,?,?)',(owner,rid,'sync',digest(wire),canonical(result)))
             return result
 
@@ -313,8 +317,7 @@ def create_app(settings=None,ai=None):
         if is_hypothetical(body.consumption_text): raise APIError('hypothetical_not_recorded',422)
         wire=build_food_sync(body.operation_id,body.base_revision,body.foods)
         with store.connect() as db:
-            profile,_=context_for(db,owner,body.foods[0].consumed_at.date().isoformat())
-        zone=ZoneInfo(profile['time_zone'])
+            zone = profile_zone(account_profile(db, owner))
         local_days={food.consumed_at.astimezone(zone).date().isoformat() for food in body.foods}
         if len(local_days)!=1: raise APIError('foods_must_share_day',422)
         day=next(iter(local_days))
@@ -388,8 +391,10 @@ def create_app(settings=None,ai=None):
             db.execute('BEGIN IMMEDIATE')
             old=replay(db,owner,rid,route,wire)
             if old is not None: return old
-            context,records=context_for(db,owner,body.day.isoformat())
-            context['nutrient_units']=NUTRIENT_UNITS
+            first_day = body.day - timedelta(days=13) if review else body.day
+            contexts = DayContexts(db, owner, first_day, body.day)
+            final_day = contexts.for_day(body.day.isoformat())
+            context = {**final_day, 'nutrient_units': NUTRIENT_UNITS}
             image=None
             if body.attachment_id:
                 attachment=db.execute('SELECT image FROM attachments WHERE id=? AND user_id=?',(str(body.attachment_id),owner)).fetchone()
@@ -401,9 +406,9 @@ def create_app(settings=None,ai=None):
                     names={'energy':'dietary_kcal','protein':'protein_g','carbohydrates':'carbohydrates_g','fat':'fat_g'}
                     context['totals']={key:body.health_context.metrics.get(names.get(key,'')) for key in NUTRIENTS}
             if review:
-                first=(body.day-timedelta(days=13)).isoformat()
-                from zoneinfo import ZoneInfo
-                zone=ZoneInfo(context['time_zone'])
+                first = first_day.isoformat()
+                records = contexts.records
+                zone = contexts.zone
                 def record_day(payload):
                     value=payload.get('recordedAt',payload.get('date',payload.get('day',payload.get('id',''))))
                     try: return datetime.fromisoformat(str(value).replace('Z','+00:00')).astimezone(zone).date().isoformat()
@@ -424,7 +429,7 @@ def create_app(settings=None,ai=None):
                 daily=[]
                 for offset in range(14):
                     date=(body.day-timedelta(days=13-offset)).isoformat()
-                    day_context,_=context_for(db,owner,date)
+                    day_context=final_day if offset==13 else contexts.for_day(date)
                     totals=day_context['totals']
                     if day_context['intake_selection']=='health':
                         totals={k:consent_nutrition.get(date,{}).get(k) for k in NUTRIENTS}

@@ -37,10 +37,18 @@ class WeightUpload(StrictModel):
         if len(set(ids))!=len(ids) or len(set(self.deleted_ids))!=len(self.deleted_ids): raise ValueError('duplicate IDs')
         return self
 
-def weight_records(db,owner):
+def weight_records(db, owner, start=None, end=None):
+    query = 'SELECT sample_id,version,payload FROM health_weights WHERE user_id=? AND deleted=0'
+    params = (owner,)
+    if start is not None:
+        from .nutrition import date_candidates, json_for_filter
+        payload = json_for_filter(db)
+        predicate, bounds = date_candidates(f"{payload}->>'recordedAt'", start, end, timestamp=True)
+        query += f' AND {predicate}'
+        params += bounds
     return [{'id':str(uuid5(NAMESPACE_URL,'health-weight:'+row['sample_id'])),
         'kind':'weight','version':row['version'],'payload':json.loads(row['payload'])}
-        for row in db.execute('SELECT * FROM health_weights WHERE user_id=? AND deleted=0 ORDER BY sample_id',(owner,))]
+        for row in db.execute(query + ' ORDER BY sample_id', params)]
 
 def consent(db,owner):
     row=db.execute('SELECT enabled,version FROM health_weight_consent WHERE user_id=?',(owner,)).fetchone()

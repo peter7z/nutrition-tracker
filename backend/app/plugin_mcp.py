@@ -1,12 +1,11 @@
 """Typed plugin tools sharing the existing owner store, validation and totals."""
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid5, NAMESPACE_URL
 import json
 import re
 from pathlib import Path
-from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -17,8 +16,9 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations, CallToolResult, TextContent
 from pydantic import Field,field_validator
+from .db_metrics import active_db_metrics
 from .models import StrictModel, Nutrition, Conversion, EntryDraft, FoodPortion, SyncInput
-from .nutrition import context_for, NUTRIENT_UNITS
+from .nutrition import DayContexts, account_profile, profile_zone, NUTRIENT_UNITS
 from .plugin_auth import PluginOAuth, SCOPES, hashed
 from .food_logging import build_food_sync,is_hypothetical
 from .store import canonical, digest
@@ -47,6 +47,9 @@ class NutritionMCP(FastMCP):
                 f'error="insufficient_scope", error_description="Reconnect to grant the required permissions", scope="{" ".join(needed)}"')
             return CallToolResult(isError=True,content=[TextContent(type='text',text='insufficient_scope: reconnect to grant the required permissions')],
                 _meta={'mcp/www_authenticate':[challenge]})
+        metrics = active_db_metrics.get()
+        if metrics is not None and self._tool_manager.get_tool(name) is not None:
+            metrics.mcp_tool = name
         return await super().call_tool(name,arguments)
 
 class FoodSnapshot(StrictModel):
@@ -239,10 +242,16 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
             db.execute('INSERT INTO requests VALUES(?,?,?,?,?)',(owner,str(request_id),'update-body-measurement',request_digest,canonical(result)))
             return result
 
-    def day_snapshot(owner, day, connection=None):
-        with (nullcontext(connection) if connection is not None else store.connect()) as db:
-            context, _ = context_for(db, owner, day.isoformat())
-            revision = db.execute('SELECT revision FROM users WHERE id=?',(owner,)).fetchone()['revision']
+    def day_snapshot(owner, day, *, consumed_at=None):
+        with store.connect() as db:
+            profile = account_profile(db, owner)
+            if consumed_at is not None:
+                day = consumed_at.astimezone(profile_zone(profile)).date()
+            contexts = DayContexts(db, owner, day, profile=profile)
+            return day_response(db, owner, contexts.for_day(day.isoformat()))
+
+    def day_response(db, owner, context):
+        revision = db.execute('SELECT revision FROM users WHERE id=?',(owner,)).fetchone()['revision']
         for entry in context['entries']:
             draft=EntryDraft.model_validate(entry['draft'])
             entry['totals']={key:getattr(draft.nutrition,key)*draft.multiplier() if getattr(draft.nutrition,key) is not None else None for key in NUTRIENT_UNITS}
@@ -250,16 +259,13 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
             'nutrient_units':NUTRIENT_UNITS}
 
     def food_day_snapshot(owner, consumed_at):
-        snapshot = day_snapshot(owner, consumed_at.date())
-        local_day = consumed_at.astimezone(ZoneInfo(snapshot['time_zone'])).date()
-        return snapshot if local_day == consumed_at.date() else day_snapshot(owner, local_day)
+        return day_snapshot(owner, consumed_at.date(), consumed_at=consumed_at)
 
-    def food_batch_day_snapshot(owner, foods):
-        snapshot=food_day_snapshot(owner,foods[0].consumed_at)
-        zone=ZoneInfo(snapshot['time_zone'])
-        if any(food.consumed_at.astimezone(zone).date().isoformat()!=snapshot['day'] for food in foods):
+    def validate_food_batch_day(owner, foods):
+        with store.connect() as db:
+            zone = profile_zone(account_profile(db, owner))
+        if len({food.consumed_at.astimezone(zone).date() for food in foods}) != 1:
             raise ToolError('foods_must_share_day')
-        return snapshot
 
     def render_day_summary_widget() -> str:
         ui_dir = Path(__file__).parent / 'web'
@@ -304,8 +310,7 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
                 return {'saved':True,'operation_id':str(operation_id),'goal_id':str(identifier),
                     'effective_day':effective_day.isoformat(),'goals':targets,'revision':revision,
                     'receipt':[str(operation_id)],'source':'nutrition-tracker-backend'}
-            context,_=context_for(db,owner,effective_day.isoformat())
-            zone=ZoneInfo(context['time_zone'])
+            zone = profile_zone(account_profile(db, owner))
         local_midnight=datetime.combine(effective_day,time.min,tzinfo=zone)
         payload={'id':str(identifier),'effectiveDay':effective_day.isoformat(),
             'effectiveDate':local_midnight.isoformat(),'goals':targets,
@@ -333,16 +338,12 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
         """Open Bocado Log's read-only daily dashboard in the ChatGPT sidebar. Accepts no arguments and never changes tracking."""
         owner = principal()
         with store.connect() as db:
-            row = db.execute('SELECT payload FROM records WHERE user_id=? AND kind=? AND deleted=0',
-                (owner, 'profile')).fetchone()
-        profile = json.loads(row['payload']) if row else {}
-        try:
-            zone = ZoneInfo(profile.get('timeZoneIdentifier', 'America/Montevideo'))
-        except Exception:
-            zone = ZoneInfo('America/Montevideo')
-        today = datetime.now(zone).date()
-        return {**day_snapshot(owner, today), 'dashboard': True,
-            'progress': progress_snapshot(owner, today - timedelta(days=29), today)}
+            profile = account_profile(db, owner)
+            today = datetime.now(profile_zone(profile)).date()
+            start = today - timedelta(days=29)
+            contexts = DayContexts(db, owner, start, today, profile=profile)
+            return {**day_response(db, owner, contexts.for_day(today.isoformat())), 'dashboard': True,
+                'progress': progress_snapshot(contexts, start, today)}
 
     @mcp.tool(annotations=read_annotation,meta=security()|DAY_SUMMARY_META)
     def show_day_summary(day:date) -> dict[str, Any]:
@@ -354,15 +355,18 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
         """Read daily server nutrition totals and recorded weights for up to 90 days. Nutrient units are returned with the result. Missing values stay unknown; this does not import Apple Health or change data."""
         count=(end_day-start_day).days+1
         if not 1<=count<=90: raise ToolError('range_must_be_between_1_and_90_days')
-        return progress_snapshot(principal(), start_day, end_day)
-
-    def progress_snapshot(owner, start_day, end_day):
-        count = (end_day - start_day).days + 1
-        rows=[]
+        owner = principal()
         with store.connect() as db:
-            for offset in range(count):
-                snapshot=day_snapshot(owner,start_day+timedelta(days=offset),db)
-                rows.append({key:snapshot[key] for key in ('day','totals','known_totals','nutrient_coverage','weights','needs_reconciliation','intake_selection')} | {'entry_count': len(snapshot['entries'])})
+            contexts = DayContexts(db, owner, start_day, end_day)
+            return progress_snapshot(contexts, start_day, end_day)
+
+    def progress_snapshot(contexts, start_day, end_day):
+        count = (end_day - start_day).days + 1
+        rows = []
+        for offset in range(count):
+            day = (start_day + timedelta(days=offset)).isoformat()
+            snapshot = contexts.for_day(day)
+            rows.append({key:snapshot[key] for key in ('day','totals','known_totals','nutrient_coverage','weights','needs_reconciliation','intake_selection')} | {'entry_count': len(snapshot['entries'])})
         return {'start_day':start_day.isoformat(),'end_day':end_day.isoformat(),'days':rows,'health_sync_available':True,'health_sync_metrics':['weight'],'nutrient_units':NUTRIENT_UNITS}
 
     def reject_hypothetical(text):
@@ -398,7 +402,7 @@ def install_plugin(app, store, settings, sync, password_hash, auth_limit):
         if (foods is None)==(food is None): raise ToolError('provide_foods_or_legacy_food')
         items=foods if foods is not None else [food]
         if not items or len(items)>20: raise ToolError('food_batch_size_must_be_between_1_and_20')
-        snapshot=food_batch_day_snapshot(owner,items)
+        validate_food_batch_day(owner,items)
         wire=build_food_sync(operation_id,base_revision,items)
         try: result=sync(wire,owner)
         except Exception as error:
